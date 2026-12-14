@@ -1,21 +1,141 @@
-constexpr int OpenData=102,OpenLog=103,OpenMods=104,OpenGuide=105,Language=106,VrModeToggle=107,NoNumpadToggle=108;
+constexpr int OpenData=102,OpenLog=103,OpenMods=104,OpenGuide=105,Language=106,VrModeToggle=107,NoNumpadToggle=108,CheckUpdate=109;
 constexpr COLORREF Background=RGB(15,21,29),Sidebar=RGB(22,30,40),Panel=RGB(19,27,37);
 constexpr COLORREF Foreground=RGB(234,240,246),Muted=RGB(158,178,196),Accent=RGB(249,174,108),VrAccent=RGB(46,138,148);
 
 struct LauncherWindow {
  Launcher& model;
- HWND path=nullptr,launchButton=nullptr,vrModeButton=nullptr,noNumpadButton=nullptr,browseButton=nullptr,log=nullptr,language=nullptr;
+ HWND path=nullptr,launchButton=nullptr,vrModeButton=nullptr,noNumpadButton=nullptr,browseButton=nullptr,updateButton=nullptr,log=nullptr,language=nullptr;
  HBRUSH background=CreateSolidBrush(Background),panel=CreateSolidBrush(Panel);
  HFONT regular=nullptr,heading=nullptr,brand=nullptr;
  int dpi=96;
+ int lastDownloadPct=-1;
  size_t modCount=0;
  std::chrono::steady_clock::time_point lastModScan{};
  enum class Status {Ready,Launching,Loaded,LaunchFailed,Error};
  Status status=Status::Ready;
  std::wstring messages,hostLog;
- explicit LauncherWindow(Launcher& value):model(value){}
+ explicit LauncherWindow(Launcher& value):model(value){
+  if(!model.updatedNotice.empty()){
+   messages=std::wstring(Tr(L"已自動更新至最新版本 v",L"Updated automatically to v",L"最新バージョンに自動更新しました：v"))+model.updatedNotice+Tr(L"！",L"!",L"！");
+  }
+ }
  ~LauncherWindow(){DeleteObject(background);DeleteObject(panel);DeleteObject(regular);DeleteObject(heading);DeleteObject(brand);}
  const wchar_t* Tr(const wchar_t* zh,const wchar_t* en,const wchar_t* ja)const{return model.locale==Locale::Japanese?ja:model.locale==Locale::English?en:zh;}
+ std::wstring UpdateButtonLabel()const{
+  if(model.updateDownload){
+   const int pct=model.updateDownload->progress.load(std::memory_order_relaxed);
+   if(pct>=100)return Tr(L"解壓縮更新…",L"Extracting…",L"展開中…");
+   return std::wstring(Tr(L"下載更新 ",L"Downloading ",L"更新DL "))+std::to_wstring(pct)+L"%…";
+  }
+  if(model.updateCheck)return Tr(L"檢查更新中…",L"Checking…",L"確認中…");
+  if(model.hasUpdate){
+   const auto ver=Wide(model.latestRelease.version.c_str());
+   if(model.locale==Locale::Japanese)return L"v"+ver+L" に更新";
+   if(model.locale==Locale::English)return L"Update to v"+ver;
+   return L"更新至 v"+ver;
+  }
+  return Tr(L"檢查更新",L"Check for Updates",L"アップデート確認");
+ }
+ void RefreshUpdateButton(){
+  if(!updateButton)return;
+  const auto label=UpdateButtonLabel();
+  SetWindowTextW(updateButton,label.c_str());
+  InvalidateRect(updateButton,nullptr,FALSE);
+ }
+ void OpenReleasePage(HWND window,const std::string& url){
+  const std::wstring target=url.starts_with("https://")?Wide(url.c_str()):std::wstring(EaiUpdater::kGithubReleasesPageUrl);
+  ShellExecuteW(window,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+ }
+ void StartUpdateCheck(HWND /*window*/,bool manual){
+  if(model.updateCheck||model.updateDownload||model.launch.valid())return;
+  auto state=std::make_shared<UpdateCheckState>();
+  state->manual=manual;
+  model.updateCheck=state;
+  if(manual){
+   messages=Tr(L"正在檢查更新…",L"Checking for updates…",L"アップデートを確認中…");
+   RefreshLog();
+  }
+  RefreshUpdateButton();
+  std::thread([state]{
+   state->ok=EaiUpdater::CheckLatestRelease(EAI_VERSION_A,L"EndfieldAnimationImporter/" EAI_VERSION_W,state->release,state->hasUpdate,state->error);
+   state->done.store(true,std::memory_order_release);
+  }).detach();
+ }
+ void StartUpdateDownload(HWND window){
+  if(model.updateDownload||model.launch.valid())return;
+  if(EaiUpdater::IsProcessRunning(L"Endfield.exe")){
+   MessageBoxW(window,
+    Tr(L"偵測到遊戲（Endfield.exe）正在執行中。\n請先關閉遊戲後再進行自動更新。",
+       L"Endfield.exe is currently running.\nPlease close the game before updating.",
+       L"ゲーム（Endfield.exe）が実行中です。\nゲームを終了してから自動更新を実行してください。"),
+    Tr(L"請先關閉遊戲",L"Close Game First",L"ゲームを終了してください"),MB_OK|MB_ICONWARNING);
+   return;
+  }
+  if(model.latestRelease.downloadUrl.empty()){
+   OpenReleasePage(window,model.latestRelease.htmlUrl);
+   return;
+  }
+  auto state=std::make_shared<UpdateDownloadState>();
+  state->version=model.latestRelease.version;
+  state->htmlUrl=model.latestRelease.htmlUrl;
+  model.updateDownload=state;
+  lastDownloadPct=-1;
+  EnableWindow(launchButton,FALSE);EnableWindow(vrModeButton,FALSE);EnableWindow(noNumpadButton,FALSE);EnableWindow(browseButton,FALSE);EnableWindow(updateButton,FALSE);
+  messages=std::wstring(Tr(L"正在下載新版本 v",L"Downloading update v",L"新バージョンをダウンロード中：v"))+Wide(state->version.c_str())+Tr(L"，完成後將自動套用並重啟啟動器…",L". The launcher will apply and restart automatically…",L"。完了後に自動適用して再起動します…");
+  RefreshUpdateButton();
+  RefreshLog();
+  const auto local=LocalData();
+  const auto downloadUrl=EaiUpdater::Utf8ToWide(model.latestRelease.downloadUrl);
+  const auto expectedSize=model.latestRelease.assetSize;
+  const auto version=model.latestRelease.version;
+  const auto pid=GetCurrentProcessId();
+  std::thread([state,local,downloadUrl,expectedSize,version,pid]{
+   const auto stageBase=EaiPaths::AppDataDir(local)/L"Updates"/(L"stage-"+EaiUpdater::Utf8ToWide(version)+L"-"+std::to_wstring(pid));
+   const auto zipPath=stageBase/L"update.zip";
+   const auto extractDir=stageBase/L"extracted";
+   std::string err;
+   bool ok=EaiUpdater::DownloadFileHttps(downloadUrl,zipPath,L"EndfieldAnimationImporter/" EAI_VERSION_W,expectedSize,state->progress,err);
+   if(ok)ok=EaiUpdater::ExtractZipArchive(zipPath,extractDir,err);
+   if(ok){
+    const auto root=EaiUpdater::ResolveStagedPackageRoot(extractDir);
+    if(root.empty()){
+     ok=false;
+     err="更新壓縮檔內容不完整（缺少必要程式檔案）";
+    }else{
+     state->stagedRoot=root;
+    }
+   }
+   state->ok=ok;
+   state->error=std::move(err);
+   state->done.store(true,std::memory_order_release);
+  }).detach();
+ }
+ void PromptAndRunUpdate(HWND window){
+  if(!model.hasUpdate||model.updateDownload||model.launch.valid())return;
+  const auto newVer=Wide(model.latestRelease.version.c_str());
+  std::wstring prompt=model.locale==Locale::Japanese
+   ?(L"新しいバージョンが利用可能です：v"+newVer+L"（現在：v" EAI_VERSION_W L"）")
+   :model.locale==Locale::English
+    ?(L"A new version is available: v"+newVer+L" (Current: v" EAI_VERSION_W L")")
+    :(L"發現新版本：v"+newVer+L"（目前版本：v" EAI_VERSION_W L"）");
+  if(!model.latestRelease.notes.empty()){
+   prompt+=L"\n\n"+Wide(model.latestRelease.notes.c_str());
+  }
+  if(model.latestRelease.downloadUrl.empty()){
+   prompt+=Tr(L"\n\n是否開啟 GitHub 發布頁面手動下載？",L"\n\nOpen the GitHub Releases page in your browser?",L"\n\nGitHub のリリースページをブラウザで開きますか？");
+   if(MessageBoxW(window,prompt.c_str(),Tr(L"發現新版本",L"Update Available",L"アップデートがあります"),MB_YESNO|MB_ICONINFORMATION)==IDYES){
+    OpenReleasePage(window,model.latestRelease.htmlUrl);
+   }
+   return;
+  }
+  prompt+=Tr(
+   L"\n\n[是] 立即自動下載並更新（保留您所有自訂外型 mod，並同步更新內建 Ryu Endmin EFMI）\n[否] 開啟 GitHub 發布頁面手動下載\n[取消] 稍後再說",
+   L"\n\n[Yes] Download and update automatically (keeps all your custom appearance mods and updates bundled Ryu Endmin EFMI)\n[No] Open GitHub Releases page in browser\n[Cancel] Later",
+   L"\n\n[はい] 自動ダウンロードして更新（導入済みの外見 Mod はすべて保持し、同梱の Ryu Endmin EFMI のみ更新）\n[いいえ] GitHub のリリースページをブラウザで開く\n[キャンセル] 後で");
+  const int choice=MessageBoxW(window,prompt.c_str(),Tr(L"發現新版本",L"Update Available",L"アップデートがあります"),MB_YESNOCANCEL|MB_ICONINFORMATION);
+  if(choice==IDYES)StartUpdateDownload(window);
+  else if(choice==IDNO)OpenReleasePage(window,model.latestRelease.htmlUrl);
+ }
  const wchar_t* StatusText()const{
   switch(status){
   case Status::Launching:return Tr(L"啟動中",L"Launching",L"起動中");
@@ -34,6 +154,7 @@ struct LauncherWindow {
   SetWindowTextW(GetDlgItem(window,OpenLog),Tr(L"開啟日誌目錄",L"Open Logs",L"ログフォルダーを開く"));
   SetWindowTextW(GetDlgItem(window,OpenMods),Tr(L"開啟 mod 資料夾",L"Open mod Folder",L"mod フォルダーを開く"));
   SetWindowTextW(GetDlgItem(window,OpenGuide),Tr(L"外型安裝指南",L"Appearance Mod Guide",L"外見 Mod 導入ガイド"));
+  RefreshUpdateButton();
   RefreshLog();
   RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
  }
@@ -60,7 +181,7 @@ struct LauncherWindow {
   regular=CreateFontW(-Scale(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft JhengHei UI");
   heading=CreateFontW(-Scale(28),0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft JhengHei UI");
   brand=CreateFontW(-Scale(46),0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
-  for(auto control:{path,launchButton,vrModeButton,noNumpadButton,browseButton,log,language})if(control)SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(regular),TRUE);
+  for(auto control:{path,launchButton,vrModeButton,noNumpadButton,browseButton,updateButton,log,language})if(control)SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(regular),TRUE);
  }
  HWND Button(HWND parent,const wchar_t* label,int id){
   return CreateWindowW(L"BUTTON",label,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,parent,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),nullptr,nullptr);
@@ -78,6 +199,7 @@ struct LauncherWindow {
   MoveWindow(GetDlgItem(window,OpenMods),Scale(20),Scale(334),Scale(180),Scale(38),TRUE);
   MoveWindow(GetDlgItem(window,OpenGuide),Scale(20),Scale(382),Scale(180),Scale(38),TRUE);
   MoveWindow(language,Scale(20),Scale(454),Scale(180),Scale(104),TRUE);
+  MoveWindow(updateButton,Scale(20),Scale(498),Scale(180),Scale(38),TRUE);
   const int logTop=std::max(Scale(390),int(r.bottom)-Scale(225));
   MoveWindow(log,x+Scale(16),logTop+Scale(43),width-Scale(32),std::max(Scale(70),int(r.bottom)-logTop-Scale(80)),TRUE);
   InvalidateRect(window,nullptr,TRUE);
@@ -161,7 +283,13 @@ struct LauncherWindow {
    Localize(window);
    return;
   }
-  if(model.launch.valid())return;
+  if(model.launch.valid()||model.updateDownload)return;
+  if(id==CheckUpdate){
+   if(model.updateCheck)return;
+   if(model.hasUpdate){PromptAndRunUpdate(window);return;}
+   StartUpdateCheck(window,true);
+   return;
+  }
   if(id==OpenGuide){ShowGuide(window);return;}
   if(id==VrModeToggle){
    model.vrMode=!model.vrMode;
@@ -197,7 +325,7 @@ struct LauncherWindow {
    const auto selected=model.game,parent=model.game==model.emlGame?model.official:fs::path{};
    const bool vrMode=model.vrMode,noNumpadMode=model.noNumpadMode;
    model.launch=std::async(std::launch::async,[window,selected,parent,vrMode,noNumpadMode]{return RunStandalone(window,selected,parent,false,vrMode,noNumpadMode);});
-   EnableWindow(launchButton,FALSE);EnableWindow(vrModeButton,FALSE);EnableWindow(noNumpadButton,FALSE);EnableWindow(browseButton,FALSE);
+   EnableWindow(launchButton,FALSE);EnableWindow(vrModeButton,FALSE);EnableWindow(noNumpadButton,FALSE);EnableWindow(browseButton,FALSE);EnableWindow(updateButton,FALSE);
    status=Status::Launching;messages=vrMode
     ?Tr(L"正在以 VR 模式啟動遊戲與 EAI 宿主…",L"Starting the game and EAI host in VR Mode…",L"VR モードでゲームと EAI ホストを起動中…")
     :Tr(L"正在啟動遊戲與 EAI 宿主…",L"Starting the game and EAI host…",L"ゲームと EAI ホストを起動中…");
@@ -235,7 +363,96 @@ struct LauncherWindow {
     messages=Wide(error.what());
     MessageBoxW(window,messages.c_str(),Tr(L"啟動失敗",L"Launch Failed",L"起動失敗"),MB_OK|MB_ICONERROR);
    }
-   EnableWindow(launchButton,TRUE);EnableWindow(vrModeButton,TRUE);EnableWindow(noNumpadButton,TRUE);EnableWindow(browseButton,TRUE);InvalidateRect(window,nullptr,FALSE);
+   EnableWindow(launchButton,TRUE);EnableWindow(vrModeButton,TRUE);EnableWindow(noNumpadButton,TRUE);EnableWindow(browseButton,TRUE);EnableWindow(updateButton,TRUE);InvalidateRect(window,nullptr,FALSE);
+  }
+  if(model.updateCheck&&model.updateCheck->done.load(std::memory_order_acquire)){
+   auto res=std::move(model.updateCheck);
+   if(res->ok){
+    if(res->hasUpdate){
+     model.hasUpdate=true;
+     model.latestRelease=res->release;
+     const auto verW=Wide(res->release.version.c_str());
+     messages=std::wstring(Tr(L"發現新版本 v",L"New version available: v",L"新しいバージョンがあります：v"))+verW+
+              Tr(L"！點擊左側按鈕即可一鍵自動更新。",L". Click the left Update button to install automatically.",L"。左側のボタンから自動更新できます。");
+     RefreshUpdateButton();
+     RefreshLog();
+     InvalidateRect(window,nullptr,FALSE);
+     if(!model.launch.valid())PromptAndRunUpdate(window);
+    }else{
+     model.hasUpdate=false;
+     RefreshUpdateButton();
+     if(res->manual){
+      messages=Tr(L"目前已是最新版本（v" EAI_VERSION_W L"）。",L"You are already on the latest version (v" EAI_VERSION_W L").",L"すでに最新バージョンです（v" EAI_VERSION_W L"）。");
+      RefreshLog();
+      MessageBoxW(window,messages.c_str(),Tr(L"檢查更新",L"Check for Updates",L"アップデート確認"),MB_OK|MB_ICONINFORMATION);
+     }
+    }
+   }else{
+    RefreshUpdateButton();
+    if(res->manual){
+     messages=std::wstring(Tr(L"檢查更新失敗：",L"Update check failed: ",L"アップデート確認に失敗しました："))+Wide(res->error.c_str());
+     RefreshLog();
+     const std::wstring errMsg=std::wstring(Tr(L"檢查更新失敗：\n",L"Failed to check for updates:\n",L"アップデートの確認に失敗しました：\n"))+
+      Wide(res->error.c_str())+
+      Tr(L"\n\n是否開啟 GitHub 發布頁面手動查看？",L"\n\nOpen the GitHub Releases page in your browser?",L"\n\nGitHub のリリースページをブラウザで開きますか？");
+     if(MessageBoxW(window,errMsg.c_str(),Tr(L"檢查更新失敗",L"Update Check Failed",L"アップデート確認失敗"),MB_YESNO|MB_ICONWARNING)==IDYES){
+      OpenReleasePage(window,{});
+     }
+    }
+   }
+  }
+  if(model.updateDownload){
+   if(!model.updateDownload->done.load(std::memory_order_acquire)){
+    const int pct=model.updateDownload->progress.load(std::memory_order_relaxed);
+    if(pct!=lastDownloadPct){
+     lastDownloadPct=pct;
+     RefreshUpdateButton();
+    }
+   }else{
+    auto res=std::move(model.updateDownload);
+    lastDownloadPct=-1;
+    if(!res->ok){
+     EnableWindow(launchButton,TRUE);EnableWindow(vrModeButton,TRUE);EnableWindow(noNumpadButton,TRUE);EnableWindow(browseButton,TRUE);EnableWindow(updateButton,TRUE);
+     RefreshUpdateButton();
+     status=Status::Error;
+     messages=std::wstring(Tr(L"下載更新失敗：",L"Update download failed: ",L"アップデートのダウンロードに失敗しました："))+Wide(res->error.c_str());
+     RefreshLog();
+     const std::wstring errMsg=std::wstring(Tr(L"自動下載更新失敗：\n",L"Failed to download the update:\n",L"自動ダウンロードに失敗しました：\n"))+
+      Wide(res->error.c_str())+
+      Tr(L"\n\n是否開啟 GitHub 發布頁面手動下載？",L"\n\nOpen the GitHub Releases page to download manually?",L"\n\nGitHub のリリースページを開いて手動ダウンロードしますか？");
+     if(MessageBoxW(window,errMsg.c_str(),Tr(L"下載失敗",L"Download Failed",L"ダウンロード失敗"),MB_YESNO|MB_ICONWARNING)==IDYES){
+      OpenReleasePage(window,res->htmlUrl);
+     }
+    }else if(EaiUpdater::IsProcessRunning(L"Endfield.exe")){
+     EnableWindow(launchButton,TRUE);EnableWindow(vrModeButton,TRUE);EnableWindow(noNumpadButton,TRUE);EnableWindow(browseButton,TRUE);EnableWindow(updateButton,TRUE);
+     RefreshUpdateButton();
+     MessageBoxW(window,
+      Tr(L"偵測到遊戲（Endfield.exe）仍在執行中，請先關閉遊戲後再點擊更新按鈕。",
+         L"Endfield.exe is running. Close the game first, then click Update again.",
+         L"ゲーム（Endfield.exe）が実行中です。終了してから再度更新ボタンを押してください。"),
+      Tr(L"無法套用更新",L"Cannot Apply Update",L"更新を適用できません"),MB_OK|MB_ICONWARNING);
+    }else{
+     const auto stagedExe=res->stagedRoot/L"EAI.Launcher.exe";
+     const auto targetRoot=PackageRoot();
+     const std::wstring args=L"--apply-update "+std::to_wstring(GetCurrentProcessId())+L" "+
+      EaiUpdater::QuoteCmdArg(res->stagedRoot.wstring())+L" "+
+      EaiUpdater::QuoteCmdArg(targetRoot.wstring())+L" "+
+      EaiUpdater::QuoteCmdArg(Wide(res->version.c_str()));
+     if(LaunchDetachedProcess(stagedExe,args,res->stagedRoot)){
+      DestroyWindow(window);
+      return;
+     }
+     EnableWindow(launchButton,TRUE);EnableWindow(vrModeButton,TRUE);EnableWindow(noNumpadButton,TRUE);EnableWindow(browseButton,TRUE);EnableWindow(updateButton,TRUE);
+     RefreshUpdateButton();
+     status=Status::Error;
+     messages=Tr(L"無法啟動更新程序，請從 GitHub 手動下載。",L"Could not start the updater process. Please download manually from GitHub.",L"更新プロセスを起動できませんでした。GitHub から手動でダウンロードしてください。");
+     RefreshLog();
+     const std::wstring errMsg=messages+Tr(L"\n\n是否開啟 GitHub 發布頁面？",L"\n\nOpen the GitHub Releases page?",L"\n\nGitHub のリリースページを開きますか？");
+     if(MessageBoxW(window,errMsg.c_str(),Tr(L"更新失敗",L"Update Failed",L"更新失敗"),MB_YESNO|MB_ICONERROR)==IDYES){
+      OpenReleasePage(window,res->htmlUrl);
+     }
+    }
+   }
   }
   RefreshLog();
  }
@@ -265,6 +482,7 @@ LRESULT CALLBACK LauncherProc(HWND window,UINT message,WPARAM wparam,LPARAM lpar
     SendMessageW(state->language,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"English"));
     SendMessageW(state->language,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"日本語"));
     SendMessageW(state->language,CB_SETCURSEL,int(state->model.locale),0);
+    state->updateButton=state->Button(window,L"檢查更新",CheckUpdate);
     AppearanceMods::Prepare(PackageRoot());
     state->log=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|ES_READONLY|ES_MULTILINE|ES_AUTOVSCROLL,0,0,0,0,window,nullptr,nullptr,nullptr);
     state->Fonts(window);state->Layout(window);state->Localize(window);SetTimer(window,1,300,nullptr);return 0;
@@ -284,7 +502,7 @@ LRESULT CALLBACK LauncherProc(HWND window,UINT message,WPARAM wparam,LPARAM lpar
    }
    case WM_DRAWITEM:{
     const auto item=reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
-    bool primary=item->CtlID==Launch,vrActive=(item->CtlID==VrModeToggle&&state->model.vrMode)||(item->CtlID==NoNumpadToggle&&state->model.noNumpadMode),disabled=(item->itemState&ODS_DISABLED)!=0;
+    bool primary=item->CtlID==Launch,vrActive=(item->CtlID==VrModeToggle&&state->model.vrMode)||(item->CtlID==NoNumpadToggle&&state->model.noNumpadMode)||(item->CtlID==CheckUpdate&&state->model.hasUpdate),disabled=(item->itemState&ODS_DISABLED)!=0;
     COLORREF color=disabled?RGB(40,46,54):primary?Accent:vrActive?VrAccent:RGB(43,55,70);
     if((item->itemState&ODS_SELECTED)&&!disabled)color=primary?RGB(227,145,77):vrActive?RGB(36,112,120):RGB(60,75,91);
     auto brush=CreateSolidBrush(color);FillRect(item->hDC,&item->rcItem,brush);DeleteObject(brush);
@@ -299,9 +517,11 @@ LRESULT CALLBACK LauncherProc(HWND window,UINT message,WPARAM wparam,LPARAM lpar
      state->Command(window,LOWORD(wparam));
     return 0;
    case WM_APP+1:if(!state->model.guideSeen)state->ShowGuide(window);return 0;
+   case WM_APP+2:state->StartUpdateCheck(window,false);return 0;
    case WM_TIMER:state->Tick(window);return 0;
    case WM_CLOSE:
     if(state->model.launch.valid()){state->messages=state->Tr(L"啟動進行中，請等待載入結果。",L"Wait for the game launch to finish.",L"ゲームの起動が完了するまでお待ちください。");state->RefreshLog();return 0;}
+    if(state->model.updateDownload){state->messages=state->Tr(L"更新下載進行中，請稍候。",L"Wait for the update download to finish.",L"アップデートのダウンロードが完了するまでお待ちください。");state->RefreshLog();return 0;}
     DestroyWindow(window);return 0;
    case WM_DESTROY:KillTimer(window,1);PostQuitMessage(0);return 0;
   }
@@ -321,6 +541,7 @@ int ShowLauncher(HINSTANCE instance,Launcher& launcher){
  if(!window)throw std::runtime_error("無法建立啟動器視窗。");
  ShowWindow(window,SW_SHOW);UpdateWindow(window);
  if(!launcher.guideSeen)PostMessageW(window,WM_APP+1,0,0);
+ if(launcher.updatedNotice.empty())PostMessageW(window,WM_APP+2,0,0);
  MSG message{};
  while(GetMessageW(&message,nullptr,0,0)>0){
   if(!IsDialogMessageW(window,&message)){TranslateMessage(&message);DispatchMessageW(&message);}

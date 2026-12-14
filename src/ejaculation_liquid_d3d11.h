@@ -16,6 +16,7 @@ struct CameraSnapshot {
 
 struct RenderStats {
  bool hookReady = false;
+ bool faulted = false;
  uint64_t drawsRendered = 0;
  uint32_t lastRtvFmt = 0;
  uint32_t lastDsvFmt = 0;

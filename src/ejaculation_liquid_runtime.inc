@@ -1367,6 +1367,12 @@ bool UpdateLiquidD3DCustom() {
                             eyeW, eyeH, lightDir);
 
  const auto st = EaiLiquidD3D::GetStats();
+ if (st.faulted) {
+  Log("[Liquid-D3D11] Hardware/driver fault detected; falling back to Unity 3D pool safely");
+  ReleaseLiquidD3DMarker();
+  liquidState.d3dMarkerFailed = true;
+  return false;
+ }
  if (st.drawsRendered > 0) {
   if (!liquidState.d3dDrawLogged) {
    liquidState.d3dDrawLogged = true;

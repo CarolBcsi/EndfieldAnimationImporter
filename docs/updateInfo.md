@@ -1,3 +1,28 @@
+## 4.10.0（2026-12-14）
+
+- 新增啟動器內建**自動更新與手動檢查更新**功能（`src/launcher_updater.h`、`src/launcher.cpp`、`src/launcher_window.inc`、`src/launcher_updater_tests.cpp`、`CMakeLists.txt`）：
+  - **開啟啟動器自動檢查一次，平時不輪詢**：`EAI.Launcher.exe` 開啟時於背景非同步向 GitHub Releases（`https://api.github.com/repos/kevindaze/EndfieldAnimationImporter/releases/latest`）檢查一次最新版本（網路異常時靜默不打擾、絕不阻塞啟動遊戲），平時常駐不背景輪詢；左側選單新增三語「檢查更新」按鈕（發現新版本時高亮變為「更新至 vX.Y.Z」），隨時可手動檢查是否為最新版。
+  - **一鍵自動下載、套用並重啟啟動器（附發布頁手動下載備援）**：偵測到新版本時顯示三語更新提示對話框（含版本號與更新摘要），選「是」於啟動器內即時顯示下載進度（WinHTTP HTTPS 串流下載 `EndfieldAnimationImporter-*-win-x64.zip`，排除 `-source.zip`）、驗證解壓內容後由暫存副本以 `--apply-update` 原生覆寫檔案並重啟為新版本啟動器（無黑窗／無 `.bat`）；選「否」或下載／寫入失敗時提供一鍵開啟 GitHub 發布頁備援；更新前亦會檢查 `Endfield.exe` 是否執行中並先備份核心執行檔至 `%LOCALAPPDATA%\AnimationImporter\Endfield\UpdateBackup\`。
+  - **保留所有自訂外型 mod，僅同步更新內建 `mod/Ryu Endmin EFMI/`**：`ShouldUpdateRelativePath` 嚴格阻擋路徑穿越、日誌、暫存檔與 `mod/` 下所有玩家外型及 EFMI 橋接檔，僅允許同步更新內建的 `mod/Ryu Endmin EFMI/` 與核心執行程式。
+  - 同步重編並部署 `Endfield.Interaction.dll` 與 `EAI.Launcher.exe` 至 `4.10.0`。
+- 通過 `4.10.0` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`launcher_updater_tests`）、`launcher_updater_tests`（版本比對、GitHub Release JSON 解析、路徑白名單／`mod/` 保護、`ApplyStagedFiles` 端對端暫存目錄更新與備份驗證）、4 項 Node UI／翻譯測試與部署檔案 SHA-256 核對；暫存建置目錄已移至 `artifacts/trash/`（GitHub 實網自動更新尚未以正式新版本 Release 實機觸發驗證）。
+- 4.9.1 回退檔位於 `artifacts/rollback/4.9.1`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.9.1（2026-12-14）
+
+- 修復玩家回報的**高潮射精 `0xC0000005` 閃退**與 **Ryu 模型載入卡死／`0x80000003`／`0xC0000374` 崩潰**問題（`src/ejaculation_liquid_d3d11.h`、`src/ejaculation_liquid_d3d11.cpp`、`src/ejaculation_liquid_runtime.inc`、`src/ejaculation_liquid_tests.cpp`、`mod/Ryu Endmin EFMI/mod.ini`、`mod/Ryu Endmin EFMI/Textures/*.dds`）：
+  - **高潮射精 D3D11 防崩潰加固**：
+    - 將自訂液體 HLSL Shader 改於初始化階段預先編譯一次（`Initialize`），不再於 `DrawIndexed` 渲染執行緒內即時呼叫 `D3DCompile`。
+    - 預先配置固定容量動態頂點／索引緩衝（`32768` 頂點／`131072` 索引），避免射精中途反覆 `Release()` 重建；嚴格限定僅在 Immediate Context（`D3D11_DEVICE_CONTEXT_IMMEDIATE`）執行自訂液體繪製，不再跨多執行緒 Deferred Context 共用同一動態 Buffer。
+    - 為 `SetMarker`（`GetNativeTexturePtr` COM 查詢）、`MatchesMarkerDraw`、`ShouldSkipDraw` 與 `RenderCustomLiquid` 全程加上 Win32 SEH（`__try/__except`）防護；若遭遇非 COM 指標、驅動或疊層異常，自動記錄 `faulted` 並安全降級回 Unity 3D 物件池，絕不導致遊戲崩潰。
+  - **修復 `Ryu Endmin EFMI` 模組設定與貼圖格式（同步套用至 `git-release` 與本機 `artifacts/EndfieldAnimationImporter/mod/Ryu Endmin EFMI`）**：
+    - `identification_min_components` 還原為標準 EFMI 1.5.1 值 `3`，避免誤判單一部件與非完整實例。
+    - 精簡去 RabbitFX 貼圖綁定腳本為 `ps-t0..ps-t22`，移除對陰影／深度／非主畫面 Pass 強行覆寫 `ps-t0`/`ps-t1` 的危險 fallback 與冗餘存還，改由 EFMI `API.ini` 原生 `SnapshotInitialTextures`/`RestoreInitialTextures` 處理。
+    - 重新為全部 12 張 `Ryu*.dds` 補齊標準完整 Mipmap 鏈（含 `DDSD_MIPMAPCOUNT` 與 `DDSCAPS_COMPLEX | DDSCAPS_MIPMAP` 標頭旗標，sRGB 準確濾波至 `1×1`）。
+  - 同步重編 `EAI.Launcher.exe` 至 `4.9.1`（本次部署時因本機啟動器執行中未覆蓋目標檔，關閉啟動器後可覆蓋更新）。
+- 通過 `4.9.1` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`）、`ejaculation_liquid_tests`（含 `SetMarker` 空指標／非 COM 指標／無效 vtable SEH 防崩潰回歸測試）、`efmi_bridge_tests`、`external_mesh_tests`、4 項 Node 測試與部署檔案 SHA-256 核對；暫存建置目錄已移至 `artifacts/trash/`（尚未於遊戲實機驗證）。
+- 4.9.0 回退檔位於 `artifacts/rollback/4.9.0`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
 ## 4.9.0（2026-12-14）
 
 - 全面開放**任意非管理員角色作為主控**，升級配對動畫為**`(主控 -> 互動角色)` 雙鍵參數儲存**，並將射精液體與陰莖控制嚴格限定為男性管理員主控（`src/preset_settings.h`、`src/imported_animation.h`、`src/paired_animations.h`、`src/paired_runtime.inc`、`src/diagnostic.cpp`、`src/fbx_import.inc`、`src/group_playback.inc`、`src/ejaculation_liquid_runtime.inc`、`src/controlled_visibility_runtime.inc`、`src/mouth_contact_runtime.inc`、`src/overlay_panel.cpp`、`src/language_catalog.h`、`ui/index.html`、`ui/translations.tsv`、`ui/language-catalog.js`、`src/runtime_simulation_tests.cpp`）：

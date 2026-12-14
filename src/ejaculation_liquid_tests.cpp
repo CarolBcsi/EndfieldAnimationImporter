@@ -224,6 +224,17 @@ void TestGlansTipLiveScaling() {
  Check(std::abs(tHalf[2] - 0.03f) < 1e-4f, "Glans tip follows live translation offset accurately");
 }
 
+void TestSetMarkerCrashSafety() {
+ Check(!EaiLiquidD3D::SetMarker(nullptr, 2280), "SetMarker rejects null texture pointer");
+ Check(!EaiLiquidD3D::SetMarker(reinterpret_cast<void*>(uintptr_t(0x42)), 2280),
+       "SetMarker safely rejects low non-COM handle (e.g. Vulkan handle)");
+ struct FakeNonCom { void* badVtable = reinterpret_cast<void*>(uintptr_t(0xDEAD)); };
+ FakeNonCom fake{};
+ Check(!EaiLiquidD3D::SetMarker(&fake, 2280),
+       "SetMarker catches invalid COM vtable access violation via SEH without crashing");
+ Check(!EaiLiquidD3D::GetStats().faulted, "SetMarker rejection does not latch render fault");
+}
+
 } // namespace
 
 int main() {
@@ -231,6 +242,7 @@ int main() {
  TestGpuViewProjMatrix();
  TestSmoothFluidMeshModes();
  TestGlansTipLiveScaling();
+ TestSetMarkerCrashSafety();
  if (gFailures == 0) {
   std::printf("ejaculation_liquid_tests: ALL PASSED\n");
   return 0;

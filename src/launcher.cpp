@@ -9,11 +9,13 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <future>
+#include <thread>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "mod_folder.h"
@@ -22,6 +24,7 @@
 
 #include "app_data_paths.h"
 #include "ui_language_preference.h"
+#include "launcher_updater.h"
 
 namespace {
 namespace fs=std::filesystem;
@@ -103,6 +106,25 @@ fs::path BrowseGame(HWND owner,const fs::path& game,Locale locale){
 
 #include "standalone_launch.inc"
 
+struct UpdateCheckState {
+ std::atomic<bool> done{false};
+ bool manual=false;
+ bool ok=false;
+ bool hasUpdate=false;
+ EaiUpdater::ReleaseInfo release{};
+ std::string error;
+};
+
+struct UpdateDownloadState {
+ std::atomic<bool> done{false};
+ std::atomic<int> progress{0};
+ bool ok=false;
+ fs::path stagedRoot;
+ std::string version;
+ std::string htmlUrl;
+ std::string error;
+};
+
 struct Launcher {
  fs::path settings,languagePath,game,emlGame,official;
  Locale locale=Locale::Chinese;
@@ -110,6 +132,11 @@ struct Launcher {
  bool vrMode=false;
  bool noNumpadMode=false;
  std::future<Json> launch;
+ std::shared_ptr<UpdateCheckState> updateCheck;
+ std::shared_ptr<UpdateDownloadState> updateDownload;
+ bool hasUpdate=false;
+ EaiUpdater::ReleaseInfo latestRelease{};
+ std::wstring updatedNotice;
 
  explicit Launcher(const fs::path& local):settings(EaiPaths::AppDataDir(local)/L"launcher.json"),
      languagePath(EaiPaths::AppDataDir(local)/L"ui-language.txt"){
@@ -125,6 +152,77 @@ struct Launcher {
 
 
 };
+
+void CleanupUpdatesStaging(const fs::path& local){
+ const auto updatesDir=EaiPaths::AppDataDir(local)/L"Updates";
+ std::error_code ec;
+ if(!fs::exists(updatesDir,ec))return;
+ for(int i=0;i<10;++i){
+  ec.clear();
+  fs::remove_all(updatesDir,ec);
+  if(!ec||!fs::exists(updatesDir,ec))break;
+  Sleep(150);
+ }
+}
+
+bool LaunchDetachedProcess(const fs::path& exePath,const std::wstring& args,const fs::path& workDir){
+ std::wstring cmd=EaiUpdater::QuoteCmdArg(exePath.wstring());
+ if(!args.empty()){cmd+=L" ";cmd+=args;}
+ STARTUPINFOW si{sizeof(si)};
+ PROCESS_INFORMATION pi{};
+ const wchar_t* dir=workDir.empty()?nullptr:workDir.c_str();
+ if(!CreateProcessW(exePath.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,dir,&si,&pi))return false;
+ CloseHandle(pi.hThread);
+ CloseHandle(pi.hProcess);
+ return true;
+}
+
+int RunApplyUpdateMode(const fs::path& local,DWORD oldPid,const fs::path& stagedRoot,const fs::path& targetRoot,const std::wstring& newVersion){
+ const Locale lang=UiLanguagePreference::Load(EaiPaths::AppDataDir(local)/L"ui-language.txt").value_or(Locale::Chinese);
+ auto tr=[lang](const wchar_t* zh,const wchar_t* en,const wchar_t* ja){
+  return lang==Locale::Japanese?ja:lang==Locale::English?en:zh;
+ };
+ if(oldPid!=0&&oldPid!=GetCurrentProcessId()){
+  if(HANDLE proc=OpenProcess(SYNCHRONIZE,FALSE,oldPid)){
+   WaitForSingleObject(proc,15000);
+   CloseHandle(proc);
+  }
+  Sleep(250);
+ }
+ if(EaiUpdater::IsProcessRunning(L"Endfield.exe")){
+  MessageBoxW(nullptr,
+   tr(L"偵測到遊戲（Endfield.exe）仍在執行中，無法覆蓋更新檔案。\n請先關閉遊戲後，再重新開啟啟動器進行更新。",
+      L"Endfield.exe is still running. Close the game first, then reopen the launcher to update.",
+      L"ゲーム（Endfield.exe）が実行中のため更新できません。\nゲームを終了してからランチャーを再度開いて更新してください。"),
+   tr(L"更新已取消",L"Update Cancelled",L"更新をキャンセルしました"),MB_OK|MB_ICONWARNING);
+  LaunchDetachedProcess(targetRoot/L"EAI.Launcher.exe",L"",targetRoot);
+  return 1;
+ }
+ std::wstring prevVer=L"previous";
+ try{
+  const auto manifest=ReadJson(targetRoot/L"module.json",65536);
+  const auto verStr=manifest.value("version",std::string{});
+  if(!verStr.empty())prevVer=Wide(verStr.c_str());
+ }catch(...){}
+ const auto backupDir=EaiPaths::AppDataDir(local)/L"UpdateBackup"/prevVer;
+ std::string err;
+ if(!EaiUpdater::ApplyStagedFiles(stagedRoot,targetRoot,err,backupDir)){
+  const std::wstring msg=std::wstring(tr(
+   L"自動更新寫入檔案失敗：\n",
+   L"Failed to apply the update:\n",
+   L"自動アップデートの適用に失敗しました：\n"))+Wide(err.c_str())+
+   tr(L"\n\n是否開啟 GitHub 發布頁面手動下載？",
+      L"\n\nOpen the GitHub Releases page to download manually?",
+      L"\n\nGitHub のリリースページを開いて手動ダウンロードしますか？");
+  if(MessageBoxW(nullptr,msg.c_str(),tr(L"更新失敗",L"Update Failed",L"更新に失敗しました"),MB_YESNO|MB_ICONERROR)==IDYES){
+   ShellExecuteW(nullptr,L"open",EaiUpdater::kGithubReleasesPageUrl,nullptr,nullptr,SW_SHOWNORMAL);
+  }
+  LaunchDetachedProcess(targetRoot/L"EAI.Launcher.exe",L"",targetRoot);
+  return 1;
+ }
+ LaunchDetachedProcess(targetRoot/L"EAI.Launcher.exe",L"--updated "+EaiUpdater::QuoteCmdArg(newVersion),targetRoot);
+ return 0;
+}
 void PromptLegacyMigration(const fs::path& local){
  if(!EaiPaths::HasLegacyAppData(local))return;
  const auto newDir=EaiPaths::AppDataDir(local);
@@ -185,8 +283,23 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int){
  try{
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   const auto local=LocalData();
+  std::wstring updatedVersion;
+  int argc=0;
+  if(LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc)){
+   std::unique_ptr<LPWSTR,decltype(&LocalFree)> guard(argv,LocalFree);
+   if(argc>=6&&wcscmp(argv[1],L"--apply-update")==0){
+    const DWORD oldPid=static_cast<DWORD>(wcstoul(argv[2],nullptr,10));
+    return RunApplyUpdateMode(local,oldPid,fs::path(argv[3]),fs::path(argv[4]),argv[5]);
+   }
+   if(argc>=3&&wcscmp(argv[1],L"--updated")==0){
+    updatedVersion=argv[2];
+    Sleep(350);
+    CleanupUpdatesStaging(local);
+   }
+  }
   PromptLegacyMigration(local);
   Launcher launcher(local);
+  launcher.updatedNotice=updatedVersion;
   return ShowLauncher(instance,launcher);
  }catch(const std::exception& error){
   MessageBoxW(nullptr,Wide(error.what()).c_str(),L"EndfieldAnimationImporter",MB_OK|MB_ICONERROR);

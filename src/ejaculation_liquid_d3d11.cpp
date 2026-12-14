@@ -198,6 +198,9 @@ struct State {
 
  std::mutex gpuMutex;
  LiquidGpuResources gpu{};
+ ID3DBlob* precompiledVs = nullptr;
+ ID3DBlob* precompiledPs = nullptr;
+ std::atomic_bool faulted{false};
 
  std::atomic<uint64_t> drawsRendered{0};
  std::atomic<uint32_t> lastRtvFmt{0};
@@ -270,29 +273,25 @@ bool CompileShaderPair(ID3DBlob** outVs, ID3DBlob** outPs, std::string& outErr) 
  return true;
 }
 
+constexpr size_t kFixedVbCapacity = 32768;
+constexpr size_t kFixedIbCapacity = 131072;
+
 bool EnsureGpuResources(ID3D11Device* dev) {
  if (!dev) return false;
- if (g.gpu.device == dev && g.gpu.vs && g.gpu.ps && g.gpu.il && g.gpu.cb && g.gpu.blendAlpha && g.gpu.dssRevZ && g.gpu.rsFrontCCW) {
+ if (g.gpu.device == dev && g.gpu.vs && g.gpu.ps && g.gpu.il && g.gpu.cb && g.gpu.vb && g.gpu.ib &&
+     g.gpu.blendAlpha && g.gpu.dssRevZ && g.gpu.rsFrontCCW) {
   return true;
  }
  if (g.gpu.device != dev) {
   g.gpu.Release();
  }
- if (g.gpu.initFailed) return false;
-
- ID3DBlob* vsBlob = nullptr;
- ID3DBlob* psBlob = nullptr;
- std::string err;
- if (!CompileShaderPair(&vsBlob, &psBlob, err)) {
-  g.gpu.initFailed = true;
-  return false;
- }
+ if (g.gpu.initFailed || !g.precompiledVs || !g.precompiledPs) return false;
 
  g.gpu.device = dev;
  g.gpu.device->AddRef();
 
- bool ok = SUCCEEDED(dev->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &g.gpu.vs)) &&
-           SUCCEEDED(dev->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &g.gpu.ps));
+ bool ok = SUCCEEDED(dev->CreateVertexShader(g.precompiledVs->GetBufferPointer(), g.precompiledVs->GetBufferSize(), nullptr, &g.gpu.vs)) &&
+           SUCCEEDED(dev->CreatePixelShader(g.precompiledPs->GetBufferPointer(), g.precompiledPs->GetBufferSize(), nullptr, &g.gpu.ps));
 
  if (ok) {
   const D3D11_INPUT_ELEMENT_DESC layout[]{
@@ -300,10 +299,8 @@ bool EnsureGpuResources(ID3D11Device* dev) {
    {"NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0}
   };
-  ok = SUCCEEDED(dev->CreateInputLayout(layout, 3, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &g.gpu.il));
+  ok = SUCCEEDED(dev->CreateInputLayout(layout, 3, g.precompiledVs->GetBufferPointer(), g.precompiledVs->GetBufferSize(), &g.gpu.il));
  }
- vsBlob->Release();
- psBlob->Release();
 
  if (ok) {
   D3D11_BUFFER_DESC cbd{};
@@ -312,6 +309,26 @@ bool EnsureGpuResources(ID3D11Device* dev) {
   cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
   ok = SUCCEEDED(dev->CreateBuffer(&cbd, nullptr, &g.gpu.cb));
+ }
+
+ if (ok) {
+  D3D11_BUFFER_DESC vbd{};
+  vbd.ByteWidth = UINT(kFixedVbCapacity * sizeof(EjaculationLiquid::FluidVertex));
+  vbd.Usage = D3D11_USAGE_DYNAMIC;
+  vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+  vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  ok = SUCCEEDED(dev->CreateBuffer(&vbd, nullptr, &g.gpu.vb));
+  if (ok) g.gpu.vbCapacity = kFixedVbCapacity;
+ }
+
+ if (ok) {
+  D3D11_BUFFER_DESC ibd{};
+  ibd.ByteWidth = UINT(kFixedIbCapacity * sizeof(uint32_t));
+  ibd.Usage = D3D11_USAGE_DYNAMIC;
+  ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+  ibd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  ok = SUCCEEDED(dev->CreateBuffer(&ibd, nullptr, &g.gpu.ib));
+  if (ok) g.gpu.ibCapacity = kFixedIbCapacity;
  }
 
  if (ok) {
@@ -362,32 +379,6 @@ bool EnsureGpuResources(ID3D11Device* dev) {
  return true;
 }
 
-bool EnsureDynamicMeshBuffers(ID3D11Device* dev, size_t vertCount, size_t idxCount) {
- if (vertCount > g.gpu.vbCapacity) {
-  if (g.gpu.vb) { g.gpu.vb->Release(); g.gpu.vb = nullptr; }
-  const size_t cap = std::max<size_t>(vertCount * 3 / 2, 4096);
-  D3D11_BUFFER_DESC vbd{};
-  vbd.ByteWidth = UINT(cap * sizeof(EjaculationLiquid::FluidVertex));
-  vbd.Usage = D3D11_USAGE_DYNAMIC;
-  vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-  vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  if (FAILED(dev->CreateBuffer(&vbd, nullptr, &g.gpu.vb))) return false;
-  g.gpu.vbCapacity = cap;
- }
- if (idxCount > g.gpu.ibCapacity) {
-  if (g.gpu.ib) { g.gpu.ib->Release(); g.gpu.ib = nullptr; }
-  const size_t cap = std::max<size_t>(idxCount * 3 / 2, 16384);
-  D3D11_BUFFER_DESC ibd{};
-  ibd.ByteWidth = UINT(cap * sizeof(uint32_t));
-  ibd.Usage = D3D11_USAGE_DYNAMIC;
-  ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
-  ibd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  if (FAILED(dev->CreateBuffer(&ibd, nullptr, &g.gpu.ib))) return false;
-  g.gpu.ibCapacity = cap;
- }
- return g.gpu.vb != nullptr && g.gpu.ib != nullptr;
-}
-
 bool IsColorFormat(DXGI_FORMAT fmt, bool& outIsHdr) {
  outIsHdr = false;
  switch (fmt) {
@@ -409,8 +400,40 @@ bool IsColorFormat(DXGI_FORMAT fmt, bool& outIsHdr) {
  }
 }
 
+bool SafeMatchesMarkerDraw(ID3D11DeviceContext* ctx,
+                           ID3D11ShaderResourceView* targetSrv,
+                           ID3D11Resource* targetRes) {
+ __try {
+  if (!ctx || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
+  ID3D11ShaderResourceView* srvs[32]{};
+  ctx->PSGetShaderResources(0, 32, srvs);
+  bool matched = false;
+  for (int i = 0; i < 32; ++i) {
+   if (!srvs[i]) continue;
+   if (!matched) {
+    if (targetSrv && srvs[i] == targetSrv) {
+     matched = true;
+    } else if (targetRes) {
+     ID3D11Resource* res = nullptr;
+     srvs[i]->GetResource(&res);
+     if (res) {
+      if (res == targetRes) matched = true;
+      res->Release();
+     }
+    }
+   }
+   srvs[i]->Release();
+  }
+  return matched;
+ } __except (EXCEPTION_EXECUTE_HANDLER) {
+  g.faulted.store(true, std::memory_order_release);
+  g.active.store(false, std::memory_order_release);
+  return false;
+ }
+}
+
 bool MatchesMarkerDraw(ID3D11DeviceContext* ctx, UINT indexCount) {
- if (!g.active.load(std::memory_order_acquire)) return false;
+ if (g.faulted.load(std::memory_order_acquire) || !g.active.load(std::memory_order_acquire)) return false;
  const uint32_t expectedIdx = g.markerIndexCount.load(std::memory_order_relaxed);
  if (expectedIdx == 0 || indexCount != expectedIdx) return false;
 
@@ -422,55 +445,215 @@ bool MatchesMarkerDraw(ID3D11DeviceContext* ctx, UINT indexCount) {
   targetRes = g.markerRes;
  }
  if (!targetSrv && !targetRes) return false;
+ return SafeMatchesMarkerDraw(ctx, targetSrv, targetRes);
+}
 
- ID3D11ShaderResourceView* srvs[64]{};
- ctx->PSGetShaderResources(0, 64, srvs);
- bool matched = false;
- for (int i = 0; i < 64; ++i) {
-  if (!srvs[i]) continue;
-  if (!matched) {
-   if (targetSrv && srvs[i] == targetSrv) {
-    matched = true;
-   } else if (targetRes) {
-    ID3D11Resource* res = nullptr;
-    srvs[i]->GetResource(&res);
-    if (res) {
-     if (res == targetRes) matched = true;
-     res->Release();
+bool SafeInspectPassTargets(ID3D11DeviceContext* ctx,
+                            D3D11_RENDER_TARGET_VIEW_DESC* outRtvDesc,
+                            D3D11_DEPTH_STENCIL_VIEW_DESC* outDsvDesc,
+                            D3D11_VIEWPORT* outVp,
+                            UINT* outNumVp,
+                            bool* outIsHdr) {
+ __try {
+  if (!ctx || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11DepthStencilView* dsv = nullptr;
+  ctx->OMGetRenderTargets(1, &rtv, &dsv);
+  if (!rtv || !dsv) {
+   if (rtv) rtv->Release();
+   if (dsv) dsv->Release();
+   return false;
+  }
+  rtv->GetDesc(outRtvDesc);
+  dsv->GetDesc(outDsvDesc);
+  rtv->Release();
+  dsv->Release();
+  if (!IsColorFormat(outRtvDesc->Format, *outIsHdr)) return false;
+  *outNumVp = 1;
+  ctx->RSGetViewports(outNumVp, outVp);
+  return true;
+ } __except (EXCEPTION_EXECUTE_HANDLER) {
+  g.faulted.store(true, std::memory_order_release);
+  g.active.store(false, std::memory_order_release);
+  return false;
+ }
+}
+
+void SafeExecuteCustomLiquidDraw(ID3D11DeviceContext* ctx,
+                                 DrawIndexedFn realDrawIndexed,
+                                 const EjaculationLiquid::FluidVertex* verts,
+                                 size_t vertCount,
+                                 const uint32_t* indices,
+                                 size_t indexCount,
+                                 const CameraSnapshot& cam,
+                                 const PoseMath::Vector3& lightDir,
+                                 bool isHdr,
+                                 uint32_t rtvFmt,
+                                 uint32_t dsvFmt) {
+ __try {
+  if (!ctx || !realDrawIndexed || !verts || !indices || vertCount == 0 || indexCount == 0) return;
+
+  ID3D11DepthStencilState* origDss = nullptr;
+  UINT origStencilRef = 0;
+  ctx->OMGetDepthStencilState(&origDss, &origStencilRef);
+  bool reverseZ = true;
+  if (origDss) {
+   D3D11_DEPTH_STENCIL_DESC dd{};
+   origDss->GetDesc(&dd);
+   reverseZ = (dd.DepthFunc == D3D11_COMPARISON_GREATER || dd.DepthFunc == D3D11_COMPARISON_GREATER_EQUAL);
+  }
+
+  ID3D11RasterizerState* origRs = nullptr;
+  ctx->RSGetState(&origRs);
+  bool flipY = true;
+  if (origRs) {
+   D3D11_RASTERIZER_DESC rd{};
+   origRs->GetDesc(&rd);
+   flipY = (rd.CullMode != D3D11_CULL_NONE) ? (rd.FrontCounterClockwise != FALSE) : true;
+  }
+
+  ID3D11VertexShader* origVs = nullptr;
+  ID3D11PixelShader* origPs = nullptr;
+  ID3D11GeometryShader* origGs = nullptr;
+  ID3D11HullShader* origHs = nullptr;
+  ID3D11DomainShader* origDs = nullptr;
+  ID3D11InputLayout* origIl = nullptr;
+  D3D11_PRIMITIVE_TOPOLOGY origTopo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  ID3D11Buffer* origVb = nullptr;
+  UINT origVbStride = 0, origVbOffset = 0;
+  ID3D11Buffer* origIb = nullptr;
+  DXGI_FORMAT origIbFmt = DXGI_FORMAT_UNKNOWN;
+  UINT origIbOffset = 0;
+  ID3D11Buffer* origVsCb = nullptr;
+  ID3D11Buffer* origPsCb = nullptr;
+  ID3D11BlendState* origBlend = nullptr;
+  float origBlendFactor[4]{};
+  UINT origSampleMask = 0xFFFFFFFFu;
+
+  ctx->VSGetShader(&origVs, nullptr, nullptr);
+  ctx->PSGetShader(&origPs, nullptr, nullptr);
+  ctx->GSGetShader(&origGs, nullptr, nullptr);
+  ctx->HSGetShader(&origHs, nullptr, nullptr);
+  ctx->DSGetShader(&origDs, nullptr, nullptr);
+  ctx->IAGetInputLayout(&origIl);
+  ctx->IAGetPrimitiveTopology(&origTopo);
+  ctx->IAGetVertexBuffers(0, 1, &origVb, &origVbStride, &origVbOffset);
+  ctx->IAGetIndexBuffer(&origIb, &origIbFmt, &origIbOffset);
+  ctx->VSGetConstantBuffers(0, 1, &origVsCb);
+  ctx->PSGetConstantBuffers(0, 1, &origPsCb);
+  ctx->OMGetBlendState(&origBlend, origBlendFactor, &origSampleMask);
+
+  ID3D11Device* dev = nullptr;
+  ctx->GetDevice(&dev);
+  if (dev) {
+   if (EnsureGpuResources(dev)) {
+    const size_t drawVerts = (std::min)(vertCount, g.gpu.vbCapacity);
+    size_t drawIndices = (std::min)(indexCount, g.gpu.ibCapacity);
+    drawIndices -= (drawIndices % 3);
+    if (drawVerts > 0 && drawIndices >= 3 && drawVerts == vertCount) {
+     D3D11_MAPPED_SUBRESOURCE mapped{};
+     bool uploaded = false;
+     if (SUCCEEDED(ctx->Map(g.gpu.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData) {
+      std::memcpy(mapped.pData, verts, drawVerts * sizeof(EjaculationLiquid::FluidVertex));
+      ctx->Unmap(g.gpu.vb, 0);
+      if (SUCCEEDED(ctx->Map(g.gpu.ib, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData) {
+       std::memcpy(mapped.pData, indices, drawIndices * sizeof(uint32_t));
+       ctx->Unmap(g.gpu.ib, 0);
+       if (SUCCEEDED(ctx->Map(g.gpu.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData) {
+        auto* cb = static_cast<LiquidCBData*>(mapped.pData);
+        const auto gpuVp = BuildGpuViewProj(cam.view, cam.proj, reverseZ, flipY);
+        std::memcpy(cb->viewProj, gpuVp.m, sizeof(gpuVp.m));
+        cb->camPos[0] = cam.camPos.x;
+        cb->camPos[1] = cam.camPos.y;
+        cb->camPos[2] = cam.camPos.z;
+        cb->camPos[3] = 1.0f;
+        cb->lightDir[0] = lightDir.x;
+        cb->lightDir[1] = lightDir.y;
+        cb->lightDir[2] = lightDir.z;
+        cb->lightDir[3] = isHdr ? 1.00f : 0.68f;
+        ctx->Unmap(g.gpu.cb, 0);
+        uploaded = true;
+       }
+      }
+     }
+
+     if (uploaded) {
+      const UINT stride = sizeof(EjaculationLiquid::FluidVertex);
+      const UINT offset = 0;
+      ctx->IASetInputLayout(g.gpu.il);
+      ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      ctx->IASetVertexBuffers(0, 1, &g.gpu.vb, &stride, &offset);
+      ctx->IASetIndexBuffer(g.gpu.ib, DXGI_FORMAT_R32_UINT, 0);
+      ctx->VSSetShader(g.gpu.vs, nullptr, 0);
+      ctx->PSSetShader(g.gpu.ps, nullptr, 0);
+      ctx->GSSetShader(nullptr, nullptr, 0);
+      ctx->HSSetShader(nullptr, nullptr, 0);
+      ctx->DSSetShader(nullptr, nullptr, 0);
+      ctx->VSSetConstantBuffers(0, 1, &g.gpu.cb);
+      ctx->PSSetConstantBuffers(0, 1, &g.gpu.cb);
+      const float bf[4]{0.f, 0.f, 0.f, 0.f};
+      ctx->OMSetBlendState(g.gpu.blendAlpha, bf, 0xFFFFFFFFu);
+      ctx->OMSetDepthStencilState(reverseZ ? g.gpu.dssRevZ : g.gpu.dssStdZ, 0);
+      ctx->RSSetState(flipY ? g.gpu.rsFrontCCW : g.gpu.rsFrontCW);
+
+      realDrawIndexed(ctx, UINT(drawIndices), 0, 0);
+
+      g.drawsRendered.fetch_add(1, std::memory_order_relaxed);
+      g.lastRtvFmt.store(rtvFmt, std::memory_order_relaxed);
+      g.lastDsvFmt.store(dsvFmt, std::memory_order_relaxed);
+      g.lastReverseZ.store(reverseZ, std::memory_order_relaxed);
+      g.lastFlipY.store(flipY, std::memory_order_relaxed);
+      g.lastVerts.store(uint32_t(drawVerts), std::memory_order_relaxed);
+      g.lastIndices.store(uint32_t(drawIndices), std::memory_order_relaxed);
+     }
     }
    }
+   dev->Release();
   }
-  srvs[i]->Release();
+
+  ctx->VSSetShader(origVs, nullptr, 0);
+  ctx->PSSetShader(origPs, nullptr, 0);
+  ctx->GSSetShader(origGs, nullptr, 0);
+  ctx->HSSetShader(origHs, nullptr, 0);
+  ctx->DSSetShader(origDs, nullptr, 0);
+  ctx->IASetInputLayout(origIl);
+  ctx->IASetPrimitiveTopology(origTopo);
+  ctx->IASetVertexBuffers(0, 1, &origVb, &origVbStride, &origVbOffset);
+  ctx->IASetIndexBuffer(origIb, origIbFmt, origIbOffset);
+  ctx->VSSetConstantBuffers(0, 1, &origVsCb);
+  ctx->PSSetConstantBuffers(0, 1, &origPsCb);
+  ctx->OMSetBlendState(origBlend, origBlendFactor, origSampleMask);
+  ctx->OMSetDepthStencilState(origDss, origStencilRef);
+  ctx->RSSetState(origRs);
+
+  if (origVs) origVs->Release();
+  if (origPs) origPs->Release();
+  if (origGs) origGs->Release();
+  if (origHs) origHs->Release();
+  if (origDs) origDs->Release();
+  if (origIl) origIl->Release();
+  if (origVb) origVb->Release();
+  if (origIb) origIb->Release();
+  if (origVsCb) origVsCb->Release();
+  if (origPsCb) origPsCb->Release();
+  if (origBlend) origBlend->Release();
+  if (origDss) origDss->Release();
+  if (origRs) origRs->Release();
+ } __except (EXCEPTION_EXECUTE_HANDLER) {
+  g.faulted.store(true, std::memory_order_release);
+  g.active.store(false, std::memory_order_release);
  }
- return matched;
 }
 
 void RenderCustomLiquid(ID3D11DeviceContext* ctx, DrawIndexedFn realDrawIndexed) {
- // 1. Inspect currently bound RTV & DSV to ensure we only render into the 3D Scene Color + Depth pass
- ID3D11RenderTargetView* rtv = nullptr;
- ID3D11DepthStencilView* dsv = nullptr;
- ctx->OMGetRenderTargets(1, &rtv, &dsv);
- if (!rtv || !dsv) {
-  if (rtv) rtv->Release();
-  if (dsv) dsv->Release();
-  return;
- }
+ if (g.faulted.load(std::memory_order_acquire)) return;
  D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
- rtv->GetDesc(&rtvDesc);
  D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
- dsv->GetDesc(&dsvDesc);
- rtv->Release();
- dsv->Release();
-
- bool isHdr = false;
- if (!IsColorFormat(rtvDesc.Format, isHdr)) {
-  return; // Skip motion vectors / shadow / mask passes cleanly
- }
-
- // 2. Copy latest mesh & camera snapshot under frameMutex (auto-matching VR Left/Right Eye viewport!)
  D3D11_VIEWPORT vp{};
  UINT numVp = 1;
- ctx->RSGetViewports(&numVp, &vp);
+ bool isHdr = false;
+ if (!SafeInspectPassTargets(ctx, &rtvDesc, &dsvDesc, &vp, &numVp, &isHdr)) return;
+
  std::vector<EjaculationLiquid::FluidVertex> localVerts;
  std::vector<uint32_t> localIndices;
  CameraSnapshot cam{};
@@ -494,158 +677,29 @@ void RenderCustomLiquid(ID3D11DeviceContext* ctx, DrawIndexedFn realDrawIndexed)
   lightDir = g.lightDir;
  }
 
- // 3. Detect Reverse-Z and Y-Flip automatically from Unity's currently bound DSS & RasterizerState!
- ID3D11DepthStencilState* origDss = nullptr;
- UINT origStencilRef = 0;
- ctx->OMGetDepthStencilState(&origDss, &origStencilRef);
- bool reverseZ = true;
- if (origDss) {
-  D3D11_DEPTH_STENCIL_DESC dd{};
-  origDss->GetDesc(&dd);
-  reverseZ = (dd.DepthFunc == D3D11_COMPARISON_GREATER || dd.DepthFunc == D3D11_COMPARISON_GREATER_EQUAL);
- }
+ std::lock_guard gpuLock(g.gpuMutex);
+ SafeExecuteCustomLiquidDraw(ctx, realDrawIndexed, localVerts.data(), localVerts.size(),
+                             localIndices.data(), localIndices.size(), cam, lightDir,
+                             isHdr, uint32_t(rtvDesc.Format), uint32_t(dsvDesc.Format));
+}
 
- ID3D11RasterizerState* origRs = nullptr;
- ctx->RSGetState(&origRs);
- bool flipY = true;
- if (origRs) {
-  D3D11_RASTERIZER_DESC rd{};
-  origRs->GetDesc(&rd);
-  if (rd.CullMode != D3D11_CULL_NONE) {
-   flipY = (rd.FrontCounterClockwise != FALSE);
-  } else {
-   flipY = true;
+bool SafeGetIndexBufferByteWidth(ID3D11DeviceContext* ctx, uint32_t* outWidth) {
+ *outWidth = 0;
+ __try {
+  ID3D11Buffer* ib = nullptr;
+  DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+  UINT offset = 0;
+  ctx->IAGetIndexBuffer(&ib, &fmt, &offset);
+  if (ib) {
+   D3D11_BUFFER_DESC desc{};
+   ib->GetDesc(&desc);
+   *outWidth = desc.ByteWidth;
+   ib->Release();
   }
+  return true;
+ } __except (EXCEPTION_EXECUTE_HANDLER) {
+  return false;
  }
-
- // 4. Capture remaining D3D11 state we will temporarily override
- ID3D11VertexShader* origVs = nullptr;
- ID3D11PixelShader* origPs = nullptr;
- ID3D11GeometryShader* origGs = nullptr;
- ID3D11HullShader* origHs = nullptr;
- ID3D11DomainShader* origDs = nullptr;
- ID3D11InputLayout* origIl = nullptr;
- D3D11_PRIMITIVE_TOPOLOGY origTopo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
- ID3D11Buffer* origVb = nullptr;
- UINT origVbStride = 0, origVbOffset = 0;
- ID3D11Buffer* origIb = nullptr;
- DXGI_FORMAT origIbFmt = DXGI_FORMAT_UNKNOWN;
- UINT origIbOffset = 0;
- ID3D11Buffer* origVsCb = nullptr;
- ID3D11Buffer* origPsCb = nullptr;
- ID3D11BlendState* origBlend = nullptr;
- float origBlendFactor[4]{};
- UINT origSampleMask = 0xFFFFFFFFu;
-
- ctx->VSGetShader(&origVs, nullptr, nullptr);
- ctx->PSGetShader(&origPs, nullptr, nullptr);
- ctx->GSGetShader(&origGs, nullptr, nullptr);
- ctx->HSGetShader(&origHs, nullptr, nullptr);
- ctx->DSGetShader(&origDs, nullptr, nullptr);
- ctx->IAGetInputLayout(&origIl);
- ctx->IAGetPrimitiveTopology(&origTopo);
- ctx->IAGetVertexBuffers(0, 1, &origVb, &origVbStride, &origVbOffset);
- ctx->IAGetIndexBuffer(&origIb, &origIbFmt, &origIbOffset);
- ctx->VSGetConstantBuffers(0, 1, &origVsCb);
- ctx->PSGetConstantBuffers(0, 1, &origPsCb);
- ctx->OMGetBlendState(&origBlend, origBlendFactor, &origSampleMask);
-
- // 5. Upload & draw our smooth 3D anime viscous fluid mesh!
- {
-  std::lock_guard gpuLock(g.gpuMutex);
-  ID3D11Device* dev = nullptr;
-  ctx->GetDevice(&dev);
-  if (dev) {
-   if (EnsureGpuResources(dev) && EnsureDynamicMeshBuffers(dev, localVerts.size(), localIndices.size())) {
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    bool uploaded = false;
-    if (SUCCEEDED(ctx->Map(g.gpu.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-     std::memcpy(mapped.pData, localVerts.data(), localVerts.size() * sizeof(EjaculationLiquid::FluidVertex));
-     ctx->Unmap(g.gpu.vb, 0);
-     if (SUCCEEDED(ctx->Map(g.gpu.ib, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-      std::memcpy(mapped.pData, localIndices.data(), localIndices.size() * sizeof(uint32_t));
-      ctx->Unmap(g.gpu.ib, 0);
-      if (SUCCEEDED(ctx->Map(g.gpu.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-       auto* cb = static_cast<LiquidCBData*>(mapped.pData);
-       const auto gpuVp = BuildGpuViewProj(cam.view, cam.proj, reverseZ, flipY);
-       std::memcpy(cb->viewProj, gpuVp.m, sizeof(gpuVp.m));
-       cb->camPos[0] = cam.camPos.x;
-       cb->camPos[1] = cam.camPos.y;
-       cb->camPos[2] = cam.camPos.z;
-       cb->camPos[3] = 1.0f;
-       cb->lightDir[0] = lightDir.x;
-       cb->lightDir[1] = lightDir.y;
-       cb->lightDir[2] = lightDir.z;
-       cb->lightDir[3] = isHdr ? 1.00f : 0.68f;
-       ctx->Unmap(g.gpu.cb, 0);
-       uploaded = true;
-      }
-     }
-    }
-
-    if (uploaded) {
-     const UINT stride = sizeof(EjaculationLiquid::FluidVertex);
-     const UINT offset = 0;
-     ctx->IASetInputLayout(g.gpu.il);
-     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-     ctx->IASetVertexBuffers(0, 1, &g.gpu.vb, &stride, &offset);
-     ctx->IASetIndexBuffer(g.gpu.ib, DXGI_FORMAT_R32_UINT, 0);
-     ctx->VSSetShader(g.gpu.vs, nullptr, 0);
-     ctx->PSSetShader(g.gpu.ps, nullptr, 0);
-     ctx->GSSetShader(nullptr, nullptr, 0);
-     ctx->HSSetShader(nullptr, nullptr, 0);
-     ctx->DSSetShader(nullptr, nullptr, 0);
-     ctx->VSSetConstantBuffers(0, 1, &g.gpu.cb);
-     ctx->PSSetConstantBuffers(0, 1, &g.gpu.cb);
-     const float bf[4]{0.f, 0.f, 0.f, 0.f};
-     ctx->OMSetBlendState(g.gpu.blendAlpha, bf, 0xFFFFFFFFu);
-     ctx->OMSetDepthStencilState(reverseZ ? g.gpu.dssRevZ : g.gpu.dssStdZ, 0);
-     ctx->RSSetState(flipY ? g.gpu.rsFrontCCW : g.gpu.rsFrontCW);
-
-     realDrawIndexed(ctx, UINT(localIndices.size()), 0, 0);
-
-     g.drawsRendered.fetch_add(1, std::memory_order_relaxed);
-     g.lastRtvFmt.store(uint32_t(rtvDesc.Format), std::memory_order_relaxed);
-     g.lastDsvFmt.store(uint32_t(dsvDesc.Format), std::memory_order_relaxed);
-     g.lastReverseZ.store(reverseZ, std::memory_order_relaxed);
-     g.lastFlipY.store(flipY, std::memory_order_relaxed);
-     g.lastVerts.store(uint32_t(localVerts.size()), std::memory_order_relaxed);
-     g.lastIndices.store(uint32_t(localIndices.size()), std::memory_order_relaxed);
-    }
-   }
-   dev->Release();
-  }
- }
-
- // 6. Restore exact D3D11 state so Endfield's subsequent draw calls are 100% untouched
- ctx->VSSetShader(origVs, nullptr, 0);
- ctx->PSSetShader(origPs, nullptr, 0);
- ctx->GSSetShader(origGs, nullptr, 0);
- ctx->HSSetShader(origHs, nullptr, 0);
- ctx->DSSetShader(origDs, nullptr, 0);
- ctx->IASetInputLayout(origIl);
- ctx->IASetPrimitiveTopology(origTopo);
- ctx->IASetVertexBuffers(0, 1, &origVb, &origVbStride, &origVbOffset);
- ctx->IASetIndexBuffer(origIb, origIbFmt, origIbOffset);
- ctx->VSSetConstantBuffers(0, 1, &origVsCb);
- ctx->PSSetConstantBuffers(0, 1, &origPsCb);
- ctx->OMSetBlendState(origBlend, origBlendFactor, origSampleMask);
- ctx->OMSetDepthStencilState(origDss, origStencilRef);
- ctx->RSSetState(origRs);
-
- if (origVs) origVs->Release();
- if (origPs) origPs->Release();
- if (origGs) origGs->Release();
- if (origHs) origHs->Release();
- if (origDs) origDs->Release();
- if (origIl) origIl->Release();
- if (origVb) origVb->Release();
- if (origIb) origIb->Release();
- if (origVsCb) origVsCb->Release();
- if (origPsCb) origPsCb->Release();
- if (origBlend) origBlend->Release();
- if (origDss) origDss->Release();
- if (origRs) origRs->Release();
 }
 
 bool ShouldSkipDraw(ID3D11DeviceContext* ctx, UINT indexCount, UINT startIndex, INT baseVert) {
@@ -679,17 +733,8 @@ bool ShouldSkipDraw(ID3D11DeviceContext* ctx, UINT indexCount, UINT startIndex, 
   g.drawSkippedCount.fetch_add(1, std::memory_order_relaxed);
   return true;
  }
- ID3D11Buffer* ib = nullptr;
- DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
- UINT offset = 0;
- ctx->IAGetIndexBuffer(&ib, &fmt, &offset);
  uint32_t actualWidth = 0;
- if (ib) {
-  D3D11_BUFFER_DESC desc{};
-  ib->GetDesc(&desc);
-  actualWidth = desc.ByteWidth;
-  ib->Release();
- }
+ if (!SafeGetIndexBufferByteWidth(ctx, &actualWidth)) return false;
  if (matched.excludeIbByteWidth != 0 && actualWidth == matched.excludeIbByteWidth) return false;
  if (matched.ibByteWidth != 0 && actualWidth < matched.ibByteWidth) {
   g.drawNearMissCount.fetch_add(1, std::memory_order_relaxed);
@@ -714,20 +759,16 @@ void STDMETHODCALLTYPE DrawIndexedImmDetour(ID3D11DeviceContext* ctx, UINT index
 }
 
 void STDMETHODCALLTYPE DrawIndexedDefDetour(ID3D11DeviceContext* ctx, UINT indexCount, UINT startIndex, INT baseVert) {
- if (ctx && MatchesMarkerDraw(ctx, indexCount)) {
-  RenderCustomLiquid(ctx, g.origDrawDef);
-  return;
- }
+ // Never run custom dynamic-buffer liquid drawing on multi-threaded Deferred Contexts;
+ // only allow lightweight draw-skip filtering if enabled.
  if (ShouldSkipDraw(ctx, indexCount, startIndex, baseVert)) return;
  if (g.origDrawDef) g.origDrawDef(ctx, indexCount, startIndex, baseVert);
 }
 
 void STDMETHODCALLTYPE DrawIndexedInstImmDetour(ID3D11DeviceContext* ctx, UINT indexCountPerInst, UINT instCount,
                                                 UINT startIndex, INT baseVert, UINT startInst) {
- if (ctx && MatchesMarkerDraw(ctx, indexCountPerInst)) {
-  // Call the non-instanced original DrawIndexed on this context (if immediate, use origDrawImm else fallback)
-  DrawIndexedFn fn = g.origDrawImm ? g.origDrawImm : g.origDrawDef;
-  if (fn) RenderCustomLiquid(ctx, fn);
+ if (ctx && g.origDrawImm && MatchesMarkerDraw(ctx, indexCountPerInst)) {
+  RenderCustomLiquid(ctx, g.origDrawImm);
   return;
  }
  if (ShouldSkipDraw(ctx, indexCountPerInst, startIndex, baseVert)) return;
@@ -736,11 +777,6 @@ void STDMETHODCALLTYPE DrawIndexedInstImmDetour(ID3D11DeviceContext* ctx, UINT i
 
 void STDMETHODCALLTYPE DrawIndexedInstDefDetour(ID3D11DeviceContext* ctx, UINT indexCountPerInst, UINT instCount,
                                                 UINT startIndex, INT baseVert, UINT startInst) {
- if (ctx && MatchesMarkerDraw(ctx, indexCountPerInst)) {
-  DrawIndexedFn fn = g.origDrawDef ? g.origDrawDef : g.origDrawImm;
-  if (fn) RenderCustomLiquid(ctx, fn);
-  return;
- }
  if (ShouldSkipDraw(ctx, indexCountPerInst, startIndex, baseVert)) return;
  if (g.origDrawInstDef) g.origDrawInstDef(ctx, indexCountPerInst, instCount, startIndex, baseVert, startInst);
 }
@@ -783,6 +819,32 @@ DrawAddrs ResolveSystemD3D11DrawAddrs() {
  return out;
 }
 
+bool SafeQueryNativeTexture(void* nativeTexPtr,
+                            ID3D11ShaderResourceView** outSrv,
+                            ID3D11Resource** outRes) {
+ *outSrv = nullptr;
+ *outRes = nullptr;
+ __try {
+  if (!nativeTexPtr || reinterpret_cast<uintptr_t>(nativeTexPtr) < 0x10000u) return false;
+  auto* unk = reinterpret_cast<IUnknown*>(nativeTexPtr);
+  ID3D11ShaderResourceView* srv = nullptr;
+  ID3D11Resource* res = nullptr;
+  if (SUCCEEDED(unk->QueryInterface(__uuidof(ID3D11ShaderResourceView), reinterpret_cast<void**>(&srv))) && srv) {
+   srv->GetResource(&res);
+  } else if (SUCCEEDED(unk->QueryInterface(__uuidof(ID3D11Resource), reinterpret_cast<void**>(&res))) && res) {
+   // Texture2D / Resource pointer directly
+  }
+  if (!srv && !res) return false;
+  *outSrv = srv;
+  *outRes = res;
+  return true;
+ } __except (EXCEPTION_EXECUTE_HANDLER) {
+  *outSrv = nullptr;
+  *outRes = nullptr;
+  return false;
+ }
+}
+
 } // namespace
 
 bool Initialize(const BE_ThirdPartyHostV1* host, const char* moduleId) {
@@ -790,9 +852,22 @@ bool Initialize(const BE_ThirdPartyHostV1* host, const char* moduleId) {
  if (!host || !host->hooks || !host->hooks->create) return false;
  if (!LoadD3DCompile()) return false;
 
+ // Pre-compile HLSL shaders ONCE at startup so D3DCompile is NEVER called on the render thread inside DrawIndexed!
+ if (!g.precompiledVs || !g.precompiledPs) {
+  ID3DBlob* vsBlob = nullptr;
+  ID3DBlob* psBlob = nullptr;
+  std::string compileErr;
+  if (!CompileShaderPair(&vsBlob, &psBlob, compileErr)) return false;
+  if (g.precompiledVs) g.precompiledVs->Release();
+  if (g.precompiledPs) g.precompiledPs->Release();
+  g.precompiledVs = vsBlob;
+  g.precompiledPs = psBlob;
+ }
+
  const auto addrs = ResolveSystemD3D11DrawAddrs();
  if (!addrs.drawImm) return false;
 
+ g.faulted.store(false, std::memory_order_release);
  g.host = host;
  g.moduleId = moduleId ? moduleId : "local.endfield.interaction";
  auto hooks = host->hooks;
@@ -856,6 +931,8 @@ void Shutdown() {
  {
   std::lock_guard gpuLock(g.gpuMutex);
   g.gpu.Release();
+  if (g.precompiledVs) { g.precompiledVs->Release(); g.precompiledVs = nullptr; }
+  if (g.precompiledPs) { g.precompiledPs->Release(); g.precompiledPs = nullptr; }
  }
 }
 
@@ -866,15 +943,9 @@ bool IsHookReady() {
 bool SetMarker(void* nativeTexPtr, uint32_t indexCount) {
  ClearMarker();
  if (!nativeTexPtr || indexCount == 0) return false;
- auto* unk = reinterpret_cast<IUnknown*>(nativeTexPtr);
  ID3D11ShaderResourceView* srv = nullptr;
  ID3D11Resource* res = nullptr;
- if (SUCCEEDED(unk->QueryInterface(__uuidof(ID3D11ShaderResourceView), reinterpret_cast<void**>(&srv))) && srv) {
-  srv->GetResource(&res);
- } else if (SUCCEEDED(unk->QueryInterface(__uuidof(ID3D11Resource), reinterpret_cast<void**>(&res))) && res) {
-  // Texture2D / Resource pointer directly
- }
- if (!srv && !res) return false;
+ if (!SafeQueryNativeTexture(nativeTexPtr, &srv, &res)) return false;
  {
   std::lock_guard lock(g.markerMutex);
   g.markerSrv = srv;
@@ -922,6 +993,7 @@ void ClearFrame() {
 RenderStats GetStats() {
  RenderStats st{};
  st.hookReady = g.hookReady;
+ st.faulted = g.faulted.load(std::memory_order_acquire);
  st.drawsRendered = g.drawsRendered.load(std::memory_order_relaxed);
  st.lastRtvFmt = g.lastRtvFmt.load(std::memory_order_relaxed);
  st.lastDsvFmt = g.lastDsvFmt.load(std::memory_order_relaxed);
