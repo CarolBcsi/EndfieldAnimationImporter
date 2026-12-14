@@ -1,3 +1,31 @@
+## 4.12.0（2026-12-14）
+
+- 修復 MMD 3D 骨架預覽缺少前臂節點的問題，並升級為可於自由相機直接點擊骨架跳轉的**「開啟骨架調整模式」**（`src/bone_gizmo.h`、`src/bone_gizmo_runtime.inc`、`src/bone_gizmo_tests.cpp`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/language_catalog.h`、`ui/translations.tsv`、`ui/language-catalog.js`、`module.json`）：
+  - **修復 `Bip001_L_Forearm`／`Bip001_R_Forearm` 漏顯示問題**：修正 `IsSkeletonDisplayBone()` 先前因 `"ear"` 子字串過濾誤殺 `"forearm"`（`for`+`ear`+`m`），導致上臂直接連到手腕跳過手肘的 bug；改以核心人形 `Bip001` 關節白名單優先判定（骨盆、脊椎、頸、頭、鎖骨、上臂、前臂、手、指、大腿、小腿、腳、腳趾），確保雙臂手肘與全身骨架線條完整連接。
+  - **更名為「開啟骨架調整模式」並支援雙角色同時顯示**：在「骨架設定」中更名為三語開關「開啟骨架調整模式」（`Bone Adjustment Mode`／`ボーン調整モード`），開啟後同時投影顯示**主控（青綠色）與互動角色（天空藍）**的完整 3D 骨架，並在自由相機（面板收起）狀態下持續顯示；同時新增雙角色獨立骨架快取。
+  - **自由相機與畫面 3D 直接點選骨架自動跳轉**：
+    - 在自由相機啟用「開啟骨架調整模式」時，自動解除 Unity 游標鎖定並顯示游標（按住滑鼠右鍵仍可自由旋轉視角，離開或關閉模式時自動還原原本游標鎖定狀態）。
+    - 滑鼠移到任一關節點或骨骼連線時即時高亮為亮青色並顯示角色＋骨架名稱標籤；左鍵點擊該關節（或骨骼線段）即可自動展開 EAI 面板、自動補掃骨架（若尚未掃描）、展開對應角色與分類與該節點並**自動捲動定位至該骨架的 XYZ 調整滑桿**，同時不影響或中斷正在播放的互動姿勢。
+  - **修復發行包漏收射精音效檔**：將 `native/windows-x64/audio/climaxBubble.wav` 加入 `.github/scripts/package.py` 打包清單，修正 GitHub 發行版 ZIP 缺少射精音效檔案導致玩家無射精音效的問題。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json` 與語系檔至 `4.12.0`。
+- 通過 `4.12.0` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`bone_gizmo_tests`、`language_tests`、`panel_layout_tests`、`runtime_simulation_tests`）、4 項 C++ 單元測試（含 `Bip001_L_Forearm`/`Bip001_R_Forearm` 回歸測試與 `PickBoneAtScreenPoint` 關節／連線／深度優先拾取測試）、4 項 Node UI／翻譯測試與部署檔案 SHA-256 核對；暫存建置目錄已移至 `artifacts/trash/`（尚未於遊戲實機驗證）。
+- 4.11.0 回退檔位於 `artifacts/rollback/4.11.0`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.11.0（2026-12-14）
+
+- 新增**骨架調整 MMD 風格 3D 預覽**（`src/bone_gizmo.h`、`src/bone_gizmo_runtime.inc`、`src/bone_gizmo_tests.cpp`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/language_catalog.h`、`ui/translations.tsv`、`ui/language-catalog.js`、`CMakeLists.txt`）：
+  - **即時 3D 骨架線框與三軸球形操作環**：在遊戲內面板「骨架設定 → 全部骨架參數」展開、懸停或拖曳任一骨架節點與 XYZ 滑桿時（支援動畫播放／暫停中與未播放待機狀態），直接在角色身上疊繪 MMD 風格半透明藍色骨架連線與關節點，並在當前調整的骨架中心即時繪製 **紅 X／綠 Y／藍 Z 透視 3D 旋轉球環**（依相機深度區分前後半球明暗並依節點類型與距離自動調整半徑）。
+  - **操作軸向即時高亮**：
+    - 調整**旋轉 XYZ**：高亮對應軸環並顯示通過中心的旋轉軸線（對齊骨架局部座標系）。
+    - 調整**位移 XYZ**：於父骨局部座標系繪製三色 3D 箭頭並高亮當前拖曳軸。
+    - 調整**縮放 XYZ**：繪製三色 3D 縮放桿與方塊端點並高亮當前軸。
+    - 同時在關節旁顯示小型半透明節點與當前軸標籤；「骨架設定」頂部新增「骨架 3D 預覽 (MMD)」開關（預設開啟），關閉面板、切換頁面或取消勾選時自動隱藏且零背景開銷。
+  - **純 Win32 透明分層視窗繪製（位於 EAI 面板正後方）**：透過獨立點擊穿透的 32-bit premultiplied ARGB `UpdateLayeredWindow` 反鋸齒繪製，不更動 D3D11 渲染狀態且不遮擋 EAI 面板操作。
+  - 另於本版前修正 `mod/Ryu Endmin EFMI/mod.ini` 中 4.9.1 精簡貼圖腳本時 `$ryu_diffuse_slot`／`$ryu_normal_slot`／`$ryu_lightmap_slot` 遺失造成的載入崩潰（已同步至 `git-release` 與本機 `artifacts`）。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe` 與語系檔至 `4.11.0`。
+- 通過 `4.11.0` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`bone_gizmo_tests`、`language_tests`、`panel_layout_tests`）、3 項 C++ 單元測試、4 項 Node UI／翻譯測試與部署檔案 SHA-256 核對；暫存建置目錄已移至 `artifacts/trash/`（尚未於遊戲實機驗證）。
+- 4.10.0 回退檔位於 `artifacts/rollback/4.10.0`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
 ## 4.10.0（2026-12-14）
 
 - 新增啟動器內建**自動更新與手動檢查更新**功能（`src/launcher_updater.h`、`src/launcher.cpp`、`src/launcher_window.inc`、`src/launcher_updater_tests.cpp`、`CMakeLists.txt`）：

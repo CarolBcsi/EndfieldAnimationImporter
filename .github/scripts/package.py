@@ -91,7 +91,7 @@ def main():
     for name in ('18.asf', '19.asf', '18_01.amc', '18_02.amc', '19_01.amc', '19_02.amc', 'README.md'):
         files['native/windows-x64/motions/' + name] = motions / name
     voices = [f'{voice}/{clip}.wav' for voice in ('light', 'deep') for clip in ('oral', 'moan', 'climax')]
-    for name in ['mouthAudio.wav', 'papaAudio.wav', *voices]:
+    for name in ['climaxBubble.wav', 'mouthAudio.wav', 'papaAudio.wav', *voices]:
         path = 'native/windows-x64/audio/' + name
         files[path] = ROOT / path
     for name in ('arm_raise_diagnostic.interaction-animation.json', 'arm_rotation_test.interaction-animation.json'):

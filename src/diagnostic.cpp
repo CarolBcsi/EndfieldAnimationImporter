@@ -282,8 +282,12 @@ Method methods[]{
  {{core,"UnityEngine","Renderer","set_enabled","System.Boolean","System.Void",1}},
  {{core,"UnityEngine","Mesh","get_subMeshCount",nullptr,"System.Int32",0}},
  {{core,"UnityEngine","Mesh","GetIndexStart","System.Int32","System.UInt32",1}},
+ {{core,"UnityEngine","Cursor","get_lockState",nullptr,"UnityEngine.CursorLockMode",0}},
+ {{core,"UnityEngine","Cursor","set_lockState","UnityEngine.CursorLockMode","System.Void",1}},
+ {{core,"UnityEngine","Cursor","get_visible",nullptr,"System.Boolean",0}},
+ {{core,"UnityEngine","Cursor","set_visible","System.Boolean","System.Void",1}},
 };
-enum Key {Tail,Main,Model,ModelGo,Name,GoTransform,ComponentTransform,Components,Length,Item,ChildCount,Child,Player,SlotCount,Member,Loading,Scene,SceneName,Alive,Parent,LocalRotation,SetLocalRotation,Position,WorldRotation,SetPosition,SetWorldRotation,LocalPosition,SetLocalPosition,EntityValid,Movement,Moving,Airborne,MoveMode,CharacterController,LocalScale,SetLocalScale,SharedMesh,MeshBones,BindPoses,LocalToWorld,WorldToLocal,CameraMain,InputRootGroup,InputGroupEnabled,InputToggleAll,FindCanvases,UiEnabled,SetUiEnabled,MeshBlendCount,MeshBlendName,GetBlendWeight,SetBlendWeight,WorldToViewportPoint,ShaderPropertyToId,RendererSharedMaterials,RendererHasPropertyBlock,RendererGetPropertyBlockIdx,RendererSetPropertyBlockIdx,RendererGetPropertyBlockAll,RendererSetPropertyBlockAll,MaterialShader,MaterialHasProperty,MaterialGetFloat,MpbCtor,MpbGetFloat,MpbSetFloat,CameraGetFov,CameraSetFov,CameraNearClip,CameraSetNearClip,CameraFarClip,CameraGetTargetTex,CameraSetTargetTex,CameraGetProj,CameraSetProj,CameraResetProj,CameraGetView,CameraSetView,CameraResetView,CameraResetCulling,CameraCopyFrom,CameraSetPhysical,CameraResetAspect,CameraSetDepth,CameraRender,BehaviourSetEnabled,GoCtor,GoSetActive,GoAddComponent,CompGetComponent,CompGetGo,ObjDestroy,RtCtor,RtCtorFormat,RtCreate,RtRelease,RtSetAntiAliasing,TexGetNativePtr,Tex2DWhite,Tex2DBlack,MatGetTexPropNames,ShaderGetPropCount,ShaderGetPropName,HgCamInitDefault,MeshCtor,MeshClear,MeshSetVerts,MeshSetNorms,MeshSetTris,MeshRecalcBounds,MeshFilterGetMesh,MeshFilterSetMesh,RendererSetMat,MatCtorCopy,MatCtorShader,MatSetColorId,MatSetFloatId,MatSetTexId,MatDisableKeyword,MatEnableKeyword,MatSetRenderQueue,MeshSetUv,MeshSetTangents,MeshSetColors,MeshGetBounds,MeshGetIndexCount,GoCreatePrimitive,GoActiveInHierarchy,GoGetLayer,GoSetLayer,RendererGetMat,RendererIsVisible,RendererGetLayerMask,RendererSetLayerMask,GraphicsGetPipeline,PipelineGetDefaultMat,PipelineGetDefaultShader,ResourcesFindAll,RendererGetEnabled,RendererSetEnabled,MeshGetSubMeshCount,MeshGetIndexStart};
+enum Key {Tail,Main,Model,ModelGo,Name,GoTransform,ComponentTransform,Components,Length,Item,ChildCount,Child,Player,SlotCount,Member,Loading,Scene,SceneName,Alive,Parent,LocalRotation,SetLocalRotation,Position,WorldRotation,SetPosition,SetWorldRotation,LocalPosition,SetLocalPosition,EntityValid,Movement,Moving,Airborne,MoveMode,CharacterController,LocalScale,SetLocalScale,SharedMesh,MeshBones,BindPoses,LocalToWorld,WorldToLocal,CameraMain,InputRootGroup,InputGroupEnabled,InputToggleAll,FindCanvases,UiEnabled,SetUiEnabled,MeshBlendCount,MeshBlendName,GetBlendWeight,SetBlendWeight,WorldToViewportPoint,ShaderPropertyToId,RendererSharedMaterials,RendererHasPropertyBlock,RendererGetPropertyBlockIdx,RendererSetPropertyBlockIdx,RendererGetPropertyBlockAll,RendererSetPropertyBlockAll,MaterialShader,MaterialHasProperty,MaterialGetFloat,MpbCtor,MpbGetFloat,MpbSetFloat,CameraGetFov,CameraSetFov,CameraNearClip,CameraSetNearClip,CameraFarClip,CameraGetTargetTex,CameraSetTargetTex,CameraGetProj,CameraSetProj,CameraResetProj,CameraGetView,CameraSetView,CameraResetView,CameraResetCulling,CameraCopyFrom,CameraSetPhysical,CameraResetAspect,CameraSetDepth,CameraRender,BehaviourSetEnabled,GoCtor,GoSetActive,GoAddComponent,CompGetComponent,CompGetGo,ObjDestroy,RtCtor,RtCtorFormat,RtCreate,RtRelease,RtSetAntiAliasing,TexGetNativePtr,Tex2DWhite,Tex2DBlack,MatGetTexPropNames,ShaderGetPropCount,ShaderGetPropName,HgCamInitDefault,MeshCtor,MeshClear,MeshSetVerts,MeshSetNorms,MeshSetTris,MeshRecalcBounds,MeshFilterGetMesh,MeshFilterSetMesh,RendererSetMat,MatCtorCopy,MatCtorShader,MatSetColorId,MatSetFloatId,MatSetTexId,MatDisableKeyword,MatEnableKeyword,MatSetRenderQueue,MeshSetUv,MeshSetTangents,MeshSetColors,MeshGetBounds,MeshGetIndexCount,GoCreatePrimitive,GoActiveInHierarchy,GoGetLayer,GoSetLayer,RendererGetMat,RendererIsVisible,RendererGetLayerMask,RendererSetLayerMask,GraphicsGetPipeline,PipelineGetDefaultMat,PipelineGetDefaultShader,ResourcesFindAll,RendererGetEnabled,RendererSetEnabled,MeshGetSubMeshCount,MeshGetIndexStart,CursorGetLockState,CursorSetLockState,CursorGetVisible,CursorSetVisible};
 BE_ResolvedClassV1 animator{},skinnedRenderer{},uiCanvas{},rendererClass{},mpbClass{},componentClass{},renderTextureClass{},gameObjectClass{},cameraClass{},hgAdditionalCamDataClass{},meshClass{},meshFilterClass{},meshRendererClass{},materialClass{},shaderClass{},vector2Class{},vector3Class{},vector4Class{},colorClass{},int32Class{},colliderClass{};
 BE_ResolvedFieldV1 squad{};
 void Log(const std::string& s){if(host&&host->log)host->log(host->context,s.c_str());if(output){output<<s<<'\n';output.flush();}}
@@ -1283,6 +1287,7 @@ void PumpNoNumpadBuildingMode() {
 }
 void EnsureAttachmentCatalog();
 #include "ejaculation_liquid_runtime.inc"
+#include "bone_gizmo_runtime.inc"
 #include "controlled_visibility_runtime.inc"
 #include "group_playback.inc"
 void __fastcall Detour(void* instance,float dt,void* method){
@@ -1320,6 +1325,7 @@ void __fastcall Detour(void* instance,float dt,void* method){
  UpdateInteractionVoice(pose.pins&&pose.mode==Mode::Custom&&!pose.scrubbing&&
   ((!pose.partnerStopped&&!pose.clipPaused)||(pose.controlledClip&&!pose.mainStopped&&!pose.mainPaused)), ahegao.weights.burstLeft>0.f);
  PumpAttachmentMarker();
+ PumpBoneGizmo();
  PumpGroupPairs(dt);
  PumpEjaculationLiquid(dt);
  if(pairedUiPending&&host&&host->emit){pairedUiPending=false;auto update=Presets::Json{{"partner_status",panelStatus},{"group",{{"enabled",groupEnabled},{"count",groupCount}}},{"mouth_contact",AttachmentState()},{"expression",ExpressionJson()},{"ahegao",AhegaoJson()},{"paired",PairedState()},{"operator_roster",OperatorState()},{"workflow",Workflow::EntryJson(workflow.draft)},{"preset_bank",presetBank.Encode()}}.dump();host->emit(host->context,update.c_str());}
@@ -1383,7 +1389,7 @@ BE_Result BE_CALL Initialize(const BE_ThirdPartyHostV1* provided,const char* con
  bool loadedA=handshakeA.Load(moduleFolder/"motions/18.asf",moduleFolder/"motions/18_01.amc");
  bool loadedB=handshakeB.Load(moduleFolder/"motions/19.asf",moduleFolder/"motions/19_01.amc");
  Log(std::string("Handshake source assets: ")+(loadedA&&loadedB?"loaded":"unavailable"));
- Log("EndfieldAnimationImporter 4.10.0 initialized; follow research is read-only; verified preview modes retained");
+ Log("EndfieldAnimationImporter 4.12.0 initialized; follow research is read-only; verified preview modes retained");
  if(!offline){
   const bool noNumpad=LoadNoNumpadLaunchFlag();
   if(noNumpad&&host&&host->hooks)FreeCameraInput::Install(host->hooks,id);
@@ -2186,6 +2192,7 @@ void BE_CALL Shutdown(){
   EaiVr::Shutdown();
   EaiLiquidD3D::Shutdown();
   attachmentMarker=AttachmentMarkerState{};
+  ClearBoneGizmoCache();
   delete liveExternalMesh;liveExternalMesh=nullptr;CancelFbxImport();freeCamera.request=0;if(freeCamera.enabled){restored.wait_for(lock,std::chrono::milliseconds(300),[]{return !freeCamera.enabled;});if(freeCamera.enabled){freeCamera.enabled=false;freeCamera.pins.reset();freeCamera.status="自由相機已關閉";}}
   if(spawnedCharacter.object){spawnedCharacter.request=2;restored.wait_for(lock,std::chrono::milliseconds(300),[]{return !spawnedCharacter.object;});if(spawnedCharacter.object){Log("Spawn shutdown: no Unity tick; visual will be removed when scene unloads");spawnedCharacter.pins.reset();spawnedCharacter.object=nullptr;}}
   breast.enabled=false;if(breast.pins){restoreRequested=true;restored.wait_for(lock,std::chrono::milliseconds(300),[]{return !breast.pins;});if(breast.pins){breast.wrote=false;ClearBreast();Log("Breast physics shutdown: no Unity tick; game animator must restore pose");}}
