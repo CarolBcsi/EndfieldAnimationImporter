@@ -3,7 +3,7 @@
 struct BreastHookState {uint64_t handles[3]{};Tick next[3]{};unsigned long long calls[3]{},matched=0;bool ready=false;std::string error;BE_ResolvedFieldV1 animatorField{};} breastHooks;
 void ReplayGroupBreasts(void* animatorInstance,bool checkAnimator);
 void ReplayBreastTargetFor(BreastRuntime& b,const BreastPoseContext& context){
- if(!b.enabled||b.reset||!b.cached||!b.root||GetTickCount64()-b.cachedAt>150)return;
+ if((!b.enabled&&!vrHandTouch.active&&!paizuriTouch.active&&!b.AnyHandTouch())||b.reset||!b.cached||!b.root||GetTickCount64()-b.cachedAt>150)return;
  if(!leases||!(context.borrowed?leases->owns(b.root,id,context.lease):b.owned&&leases->owns(b.root,id,b.lease)))return;
  if(!Living(b.right)||!Living(b.left))return;
  // Capture a fresh native/calibration base for removal, but keep the same
@@ -27,7 +27,7 @@ template<int Stage> void __fastcall BreastAnimationDetour(void* instance,float d
  if(!active.load())return;
  std::unique_lock lock(gate,std::try_to_lock);if(!lock.owns_lock()||!active.load()||!unityThread||unityThread!=GetCurrentThreadId())return;
  ++breastHooks.calls[Stage];
- if(!breast.enabled)return;
+ if(!breast.enabled&&!vrHandTouch.active&&!paizuriTouch.active&&!breast.AnyHandTouch())return;
  if constexpr(Stage==0){
   if(!breast.reset&&breast.cached&&BreastAnimatorMatchesRoot(instance,breast.root)){++breastHooks.matched;ReplayBreastTarget();}
   ReplayGroupBreasts(instance,true);

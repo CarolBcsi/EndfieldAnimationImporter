@@ -88,5 +88,98 @@ int main(){int errors=0;auto check=[&](bool v,const char* name){if(!v){++errors;
   for(int i=0;i<240;++i)ts.Step({0.f,0.f,0.08f},{},{0.f,0.f,0.1f},handPos,handVel,handValid,1.f/60,0.55f,tAng,tShift);
   check(BreastPhysics::Length(tAng)<0.002f&&BreastPhysics::Length(tShift)<0.001f,"VR hand release settles smoothly back to rest");
  }
+ {
+  BreastPhysics::PaizuriSpring pR,pL;
+  PoseMath::Vector3 angR{},angL{},shR{},shL{};
+  for(int i=0;i<30;++i){
+   pR.Step(+1.f,true,1.f,{},{0.f,0.f,0.1f},{0.f,0.6f,0.f},1.f/60,0.50f,angR,shR);
+   pL.Step(-1.f,true,1.f,{},{0.f,0.f,0.1f},{0.f,0.6f,0.f},1.f/60,0.50f,angL,shL);
+  }
+  check(shR.x<-0.004f&&shL.x>0.004f,"paizuri squeeze pulls right breast -X and left breast +X inward");
+  check(shR.y>0.008f&&shL.y>0.008f,"upward axial thrust drags both breasts strongly upward");
+  check(BreastPhysics::Length(angR)>0.01f&&BreastPhysics::Length(angL)>0.01f,"paizuri produces soft rotational deformation");
+  // Bottom-out pubic impact pulse from steady contact produces an upward+outward bounce kick with subtle L/R asymmetry.
+  BreastPhysics::PaizuriSpring impR,impL;
+  PoseMath::Vector3 iAngR{},iAngL{},iShR{},iShL{};
+  for(int i=0;i<15;++i){
+   impR.Step(+1.f,true,1.f,{},{0.f,0.f,0.1f},{0.f,0.f,0.f},1.f/60,0.55f,iAngR,iShR,0.f);
+   impL.Step(-1.f,true,1.f,{},{0.f,0.f,0.1f},{0.f,0.f,0.f},1.f/60,0.55f,iAngL,iShL,0.f);
+  }
+  const float beforeImpY=iShR.y;
+  float peakImpY=beforeImpY,maxAsymDiff=0.f;
+  for(int i=0;i<8;++i){
+   impR.Step(+1.f,true,1.f,{},{0.f,0.f,0.1f},{0.f,0.f,0.f},1.f/60,0.55f,iAngR,iShR,i==0?0.95f:0.4f);
+   impL.Step(-1.f,true,1.f,{},{0.f,0.f,0.1f},{0.f,0.f,0.f},1.f/60,0.55f,iAngL,iShL,i==0?0.95f:0.4f);
+   peakImpY=std::max(peakImpY,iShR.y);
+   maxAsymDiff=std::max(maxAsymDiff,std::abs(iShR.y-iShL.y));
+  }
+  check(peakImpY>beforeImpY+0.008f&&maxAsymDiff>0.0005f,"bottom-out impact impulse kicks breasts upward with subtle organic L/R asymmetry");
+  for(int i=0;i<240;++i){
+   pR.Step(+1.f,false,0.f,{},{0.f,0.f,0.1f},{},1.f/60,0.50f,angR,shR);
+   pL.Step(-1.f,false,0.f,{},{0.f,0.f,0.1f},{},1.f/60,0.50f,angL,shL);
+  }
+  check(BreastPhysics::Length(angR)<0.002f&&BreastPhysics::Length(shR)<0.001f&&
+        BreastPhysics::Length(angL)<0.002f&&BreastPhysics::Length(shL)<0.001f,
+        "paizuri release settles smoothly back to rest");
+ }
+ {
+  BreastPhysics::HandCupSpring hcR,hcL;
+  const PoseMath::Vector3 breastR{0.08f,0.f,0.10f},breastL{-0.08f,0.f,0.10f},chestOrigin{0.f,0.f,0.f};
+  PoseMath::Vector3 angR{},angL{},shR{},shL{};
+  bool valid[2]{true,true};
+  // Engage palms cupping the outer underside of left & right breasts (cup center is ~7.5cm ahead of base).
+  PoseMath::Vector3 palms[2]{{-0.12f,-0.02f,0.18f},{0.12f,-0.02f,0.18f}};
+  for(int i=0;i<15;++i){
+   hcR.Step(+1.f,true,breastR,breastL,chestOrigin,{},{0.f,0.f,0.1f},palms,valid,2,1.f/60,0.65f,false,angR,shR);
+   hcL.Step(-1.f,true,breastL,breastR,chestOrigin,{},{0.f,0.f,0.1f},palms,valid,2,1.f/60,0.65f,false,angL,shL);
+  }
+  check(shR.x<-0.002f&&shL.x>0.002f,"outer hand cupping squeezes right breast -X and left breast +X inward");
+  // Hold palms steady forward & lifted in front of the breast cups for >1s: breasts must stay adhered to the palm center.
+  PoseMath::Vector3 liftedPalms[2]{{-0.07f,0.04f,0.22f},{0.07f,0.04f,0.22f}};
+  for(int i=0;i<90;++i){
+   hcR.Step(+1.f,true,breastR,breastL,chestOrigin,{},{0.f,0.f,0.1f},liftedPalms,valid,2,1.f/60,0.65f,false,angR,shR);
+   hcL.Step(-1.f,true,breastL,breastR,chestOrigin,{},{0.f,0.f,0.1f},liftedPalms,valid,2,1.f/60,0.65f,false,angL,shL);
+  }
+  check(shR.y>0.012f&&shL.y>0.012f&&shR.z>0.008f&&shL.z>0.008f,"steady cupped palms keep breasts adhered forward and lifted into palm center");
+  // Alternating paizuri: left hand lifts UP while right hand pushes DOWN simultaneously.
+  for(int i=1;i<=15;++i){
+   const float dy=0.045f*(float(i)/15.f);
+   palms[0]={-0.11f,0.0f+dy,0.19f};
+   palms[1]={ 0.11f,0.0f-dy,0.19f};
+   hcR.Step(+1.f,true,breastR,breastL,chestOrigin,{},{0.f,0.f,0.1f},palms,valid,2,1.f/60,0.65f,false,angR,shR);
+   hcL.Step(-1.f,true,breastL,breastR,chestOrigin,{},{0.f,0.f,0.1f},palms,valid,2,1.f/60,0.65f,false,angL,shL);
+  }
+  check(shL.y>0.008f&&shR.y<-0.008f,"alternating hands lift left breast up and press right breast down independently");
+  check(angL.x*angR.x<0.f,"alternating hands produce opposite vertical pitch tilt on left vs right breast");
+  // Curled gripping hand approaching from front compresses gently into chest wall (-Z) compared to behind/side grab (+Z/lift).
+  BreastPhysics::HandCupSpring frontGrab,behindGrab;
+  PoseMath::Vector3 grabPalm[1]{{0.08f,0.0f,0.18f}};
+  bool grabValid[1]{true};
+  float highGrip[1]{0.95f};
+  PoseMath::Vector3 frontDir[1]{{0.f,0.f,-1.f}};
+  PoseMath::Vector3 behindDir[1]{{0.f,0.f,1.f}};
+  PoseMath::Vector3 fAng{},bAng{},fSh{},bSh{};
+  for(int i=0;i<30;++i){
+   frontGrab.Step(+1.f,true,breastR,breastL,chestOrigin,{},{0.f,0.f,0.1f},grabPalm,grabValid,1,1.f/60,0.65f,false,fAng,fSh,nullptr,nullptr,highGrip,frontDir);
+   behindGrab.Step(+1.f,true,breastR,breastL,chestOrigin,{},{0.f,0.f,0.1f},grabPalm,grabValid,1,1.f/60,0.65f,false,bAng,bSh,nullptr,nullptr,highGrip,behindDir);
+  }
+  check(fSh.z<bSh.z-0.004f&&bSh.y>fSh.y+0.002f,"front gripping compresses inward toward chest while behind gripping lifts upward");
+  // User-tunable adhesion offset shifts breasts symmetrically in X and identically in Y/Z while engaged.
+  BreastPhysics::HandCupSpring offR,offL;
+  PoseMath::Vector3 oAngR{},oAngL{},oShR{},oShL{};
+  const PoseMath::Vector3 userOff{0.03f,0.025f,0.02f};
+  for(int i=0;i<60;++i){
+   offR.Step(+1.f,true,breastR,breastL,chestOrigin,{},{0.f,0.f,0.1f},liftedPalms,valid,2,1.f/60,0.65f,false,oAngR,oShR,nullptr,nullptr,nullptr,nullptr,userOff);
+   offL.Step(-1.f,true,breastL,breastR,chestOrigin,{},{0.f,0.f,0.1f},liftedPalms,valid,2,1.f/60,0.65f,false,oAngL,oShL,nullptr,nullptr,nullptr,nullptr,userOff);
+  }
+  check(oShR.x>0.015f&&oShL.x<-0.015f&&oShR.y>0.030f&&oShR.z>0.020f,"hand-breast adhesion offset sliders shift breasts symmetrically in X and along Y/Z");
+  for(int i=0;i<240;++i){
+   hcR.Step(+1.f,false,breastR,breastL,chestOrigin,{},{0.f,0.f,0.1f},palms,valid,2,1.f/60,0.55f,false,angR,shR);
+   hcL.Step(-1.f,false,breastL,breastR,chestOrigin,{},{0.f,0.f,0.1f},palms,valid,2,1.f/60,0.55f,false,angL,shL);
+  }
+  check(BreastPhysics::Length(angR)<0.002f&&BreastPhysics::Length(shR)<0.001f&&
+        BreastPhysics::Length(angL)<0.002f&&BreastPhysics::Length(shL)<0.001f,
+        "hand cup toggle off settles both breasts smoothly back to rest");
+ }
  std::cout<<(errors?"FAIL":"PASS")<<": breast physics response and discontinuities\n";return errors?1:0;
 }

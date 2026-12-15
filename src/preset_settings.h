@@ -25,8 +25,8 @@ struct Attachments {
   settings.volume=j.at("volume").get<int>();
   if(settings.volume<0||settings.volume>100)return {};
   const auto& offsets=j.at("offsets_cm");
-  if(!offsets.is_array()||offsets.size()!=settings.offsets.size())return {};
-  for(size_t row=0;row<settings.offsets.size();++row){
+  if(!offsets.is_array()||offsets.size()<4||offsets.size()>settings.offsets.size())return {};
+  for(size_t row=0;row<offsets.size();++row){
    if(!offsets[row].is_array()||offsets[row].size()!=3)return {};
    for(size_t axis=0;axis<3;++axis){
     const auto value=offsets[row][axis].get<float>();

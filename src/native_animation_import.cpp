@@ -53,6 +53,46 @@ double RelativeRotationDegrees(const Matrix& a,const Matrix& b) {
     return 2.0*std::acos(dot)*57.29577951308232;
 }
 
+Matrix MakeRotX90(bool negative) {
+    Matrix m{};
+    m.cols[0]={1,0,0};
+    m.cols[1]={0,0,negative?-1.0:1.0};
+    m.cols[2]={0,negative?1.0:-1.0,0};
+    m.cols[3]={0,0,0};
+    return m;
+}
+
+std::optional<Matrix> DetectBindCorrection(const Json& palette,const Matrix& rawToModel) {
+    double sumY=0,sumZ=0;
+    double minY=std::numeric_limits<double>::infinity(),maxY=-minY;
+    double minZ=minY,maxZ=maxY;
+    size_t count=0;
+    for (const auto& bone : palette.at("bones")) {
+        const auto invBind=TryReadMatrix(bone.at("inverse_bind_matrix"));
+        if (!invBind) continue;
+        const auto resolved=TryRigid(Mul(rawToModel,Inverse(*invBind)));
+        if (!resolved) continue;
+        const auto p=Position(*resolved);
+        sumY+=p.y; sumZ+=p.z;
+        minY=std::min(minY,p.y); maxY=std::max(maxY,p.y);
+        minZ=std::min(minZ,p.z); maxZ=std::max(maxZ,p.z);
+        ++count;
+    }
+    if (!count) return std::nullopt;
+    const double avgY=sumY/double(count), avgZ=sumZ/double(count);
+    const double spanY=maxY-minY, spanZ=maxZ-minZ;
+    if ((avgY>.35&&std::abs(avgZ)<.35&&avgY>std::abs(avgZ)*2.0)||
+        (spanY>.35&&spanY>spanZ*2.0&&avgY>.2))
+        return ufbx_identity_matrix;
+    if ((avgZ>.35&&std::abs(avgY)<.35&&avgZ>std::abs(avgY)*2.0)||
+        (spanZ>.35&&spanZ>spanY*2.0&&avgZ>.2))
+        return MakeRotX90(true);
+    if ((avgZ<-.35&&std::abs(avgY)<.35&&-avgZ>std::abs(avgY)*2.0)||
+        (spanZ>.35&&spanZ>spanY*2.0&&avgZ<-.2))
+        return MakeRotX90(false);
+    return std::nullopt;
+}
+
 struct TargetBone {
     std::string name, key;
     Matrix bind{},local{};
@@ -136,22 +176,44 @@ TargetSkeleton ReadTarget(const Json& reference,int actor,const Pose& source) {
         return index;
     };
     for (const auto& [_,key] : mapped) visit(visit,key);
+    struct ResolvedPalette {
+        const Json* palette=nullptr;
+        Matrix rawToModel{};
+        Matrix toModel{};
+        std::optional<Matrix> correction;
+    };
     std::optional<Matrix> inverseRoot;
+    std::vector<ResolvedPalette> resolvedPalettes;
+    std::optional<Matrix> primaryRawToModel, primaryCorrection;
     for (const auto* palette : palettes) {
         const auto rootInv=TryReadMatrix(palette->at("root_world_to_local"));
         const auto rendererWorld=TryReadMatrix(palette->at("renderer_local_to_world"));
         if (!rootInv||!rendererWorld) continue;
         if (!inverseRoot) inverseRoot=*rootInv;
-        const auto toModel=Mul(*rootInv,*rendererWorld);
-        if (ufbx_matrix_determinant(&toModel)<=1e-9) continue;
-        for (const auto& bone : palette->at("bones")) {
+        const auto rawToModel=Mul(*rootInv,*rendererWorld);
+        if (ufbx_matrix_determinant(&rawToModel)<=1e-9) continue;
+        auto correction=DetectBindCorrection(*palette,rawToModel);
+        if (correction&&!primaryCorrection) {
+            primaryRawToModel=rawToModel;
+            primaryCorrection=correction;
+        }
+        resolvedPalettes.push_back({palette,rawToModel,correction?Mul(*correction,rawToModel):rawToModel,correction});
+    }
+    if (primaryCorrection&&primaryRawToModel) {
+        for (auto& entry : resolvedPalettes) {
+            if (!entry.correction&&RelativeRotationDegrees(entry.rawToModel,*primaryRawToModel)<5.0)
+                entry.toModel=Mul(*primaryCorrection,entry.rawToModel);
+        }
+    }
+    for (const auto& entry : resolvedPalettes) {
+        for (const auto& bone : entry.palette->at("bones")) {
             const auto found=indices.find(bone.at("key").get<std::string>());
             if (found==indices.end()) continue;
             auto& b=target.bones[found->second];
             if (b.weighted) continue;
             const auto invBind=TryReadMatrix(bone.at("inverse_bind_matrix"));
             if (!invBind) continue;
-            const auto resolved=TryRigid(Mul(toModel,Inverse(*invBind)));
+            const auto resolved=TryRigid(Mul(entry.toModel,Inverse(*invBind)));
             if (!resolved) continue;
             b.bind=*resolved;
             b.weighted=true;
@@ -199,17 +261,12 @@ TargetSkeleton ReadTarget(const Json& reference,int actor,const Pose& source) {
                 if (!samePosition||RelativeRotationDegrees(*driverWorld,*childWorld)>15.0) continue;
             }
             bool observed=false;
-            for (const auto* palette : palettes) {
-                const auto rootInv=TryReadMatrix(palette->at("root_world_to_local"));
-                const auto rendererWorld=TryReadMatrix(palette->at("renderer_local_to_world"));
-                if (!rootInv||!rendererWorld) continue;
-                const auto toModel=Mul(*rootInv,*rendererWorld);
-                if (ufbx_matrix_determinant(&toModel)<=1e-9) continue;
-                for (const auto& bone : palette->at("bones")) {
+            for (const auto& entry : resolvedPalettes) {
+                for (const auto& bone : entry.palette->at("bones")) {
                     if (bone.at("key")!=key) continue;
                     const auto invBind=TryReadMatrix(bone.at("inverse_bind_matrix"));
                     if (!invBind) continue;
-                    const auto candidate=TryRigid(Mul(Mul(toModel,Inverse(*invBind)),inverseLink));
+                    const auto candidate=TryRigid(Mul(Mul(entry.toModel,Inverse(*invBind)),inverseLink));
                     if (!candidate) continue;
                     observed=true;
                     if (!bind) bind=*candidate;
@@ -388,6 +445,7 @@ Json Retarget(const Motion& motion,const TargetSkeleton& target,const Pose& sour
     }
     Json clip{{"format","endfield-interaction-animation"},{"version",2},{"rotation_space","absolute_local"},
               {"target_character",character},{"id",id},{"name",label},{"duration",float(duration)},{"distance",1.2f},
+              {"partner_yaw",0.f},
               {"actors",Json::array({{{"role",actor?"partner":"controlled"},{"tracks",std::move(tracks)}}})}};
     ImportedAnimation::Clip check;
     if (!check.Read(clip)) throw std::runtime_error("Native converter produced an invalid animation");

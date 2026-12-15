@@ -792,6 +792,10 @@ EFMI 重載按鍵：	EFMI Reload Key: 	EFMI 再読み込みキー：
 主控動畫設定不合法	Invalid controlled animation settings	操作キャラのアニメーション設定が無効です
 匯入處理器已切換，但保存失敗	Import engine changed but could not be saved	インポートエンジンを変更しましたが、保存できませんでした
 匯出全部配對動畫	Export All Paired Animations	ペアアニメーションを一括エクスポート
+匯出已選配對動畫	Export Selected Pairs	選択したペアアニメを書き出す
+全選匯出	Select All	すべて選択
+取消全選	Clear All	選択解除
+請先勾選要匯出的配對動畫	Select at least one paired animation to export	書き出すペアアニメを1つ以上選択してください
 匯入已配對動畫	Import Paired Animations	ペアアニメーションをインポート
 已匯出配對動畫 ZIP	Paired animations exported to ZIP	ペアアニメーションをZIPに書き出しました
 已追加匯入配對動畫	Paired animations added to the library	ペアアニメーションを一覧に追加しました
@@ -915,3 +919,14 @@ VR 渲染倍率	VR Render Scale	VR レンダリング倍率
 主控與預設不符，請切換對應主控角色	Controlled character does not match the preset. Switch to the matching character.	プリセットに対応する操作キャラに切り替えてください
 ☑ 開啟骨架調整模式	☑ Bone Adjustment Mode	☑ ボーン調整モード
 ☐ 開啟骨架調整模式	☐ Bone Adjustment Mode	☐ ボーン調整モード
+胸部吸附	Chest Contact (Paizuri)	胸への吸着（パイズリ）
+互動角色缺少胸部定位所需的骨架	Partner lacks chest bones for attachment	パートナーに胸吸着用のボーンがありません
+DIH 軸線已對準乳溝（乳交互動中）	DIH aligned to cleavage (Paizuri active)	胸の谷間に吸着中（パイズリ）
+DIH 軸線已對準乳溝定位點	DIH aligned to chest cleavage anchor	胸の谷間アンカーに照準中
+手部觸胸物理連動	Hand-to-Breast Physics	手による胸物理連動
+胸部吸附女主手	Breast-to-Partner Hands	胸を相手の手に吸着
+胸部吸附男主手	Breast-to-Controlled Hands	胸を操作キャラの手に吸着
+手掌取點（腕→指 %）	Palm Anchor (Wrist→Fingers %)	手のひら基準点（手首→指 %）
+手胸黏貼 內外 X（cm）	Hand-Breast X In/Out (cm)	手胸吸着 左右 X（cm）
+手胸黏貼 上下 Y（cm）	Hand-Breast Y Up/Down (cm)	手胸吸着 上下 Y（cm）
+手胸黏貼 前後 Z（cm）	Hand-Breast Z Fwd/Back (cm)	手胸吸着 前後 Z（cm）

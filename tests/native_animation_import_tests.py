@@ -130,6 +130,7 @@ def invoke(worker, root, name, data, accept=True):
         clip=json.loads((destination/result["files"][0]).read_bytes())
         assert clip["target_character"]==json.loads((root/"reference.json").read_text())["partner"]
         assert clip["duration"]==1
+        assert clip.get("partner_yaw")==0.0, clip.get("partner_yaw")
         tracks=clip["actors"][0]["tracks"]
         assert len(tracks)>=16
         pelvis=next(track for track in tracks if track["bone"]=="Bip001_Pelvis")
@@ -234,7 +235,27 @@ def main():
         (root/"reference.json").write_text(json.dumps(target),encoding="utf-8")
         invoke(worker,root,"si-animated-bend-fbx.fbx",fbx(),True)
         invoke(worker,root,"si-animated-bend-vmd.vmd",vmd(),True)
-    print("PASS: native VMD and FBX motion, VMD leg and toe IK, Unicode paths and malformed inputs")
+        # Z-up mesh bindposes under an identity SkinnedMeshRenderer (_postmodel prefabs) must auto-correct to Y-up.
+        zup=reference()
+        zup_palette=[]
+        for name, _, _, (x, y, z) in BONES:
+            # Bone bind in Z-up space: R_x(+90) * T(x,y,z) = rotation +90 around X, translation (x, -z, +y).
+            # Its inverse maps mesh-space (x, -z, +y) to bone-local origin.
+            inv=[[1,0,0,-x],[0,0,1,-y],[0,-1,0,-z],[0,0,0,1]]
+            zup_palette.append({"name":"Bip001_"+name,"key":name,"inverse_bind_matrix":inv})
+        zup["mesh_bindposes"]=[{"actor":1,"renderer":"S_actor_mifu_cloth_03_lod0",
+                                "root_world_to_local":matrix(),"renderer_local_to_world":matrix(),
+                                "bones":zup_palette}]
+        (root/"reference.json").write_text(json.dumps(zup),encoding="utf-8")
+        for zname, zdata in (("zup-postmodel-vmd.vmd",vmd()),("zup-postmodel-fbx.fbx",fbx())):
+            ztracks=invoke(worker,root,zname,zdata,True)
+            zpelvis=next(t for t in ztracks if t["bone"]=="Bip001_Pelvis")
+            zp0=zpelvis["keys"][0]["position"]
+            zq0=zpelvis["keys"][0]["rotation"]
+            assert abs(zp0[1]-1.0)<.01 and abs(zp0[2])<.01, (zname, zp0)
+            angle=math.degrees(2*math.acos(min(1.0,abs(zq0[3])/math.hypot(*zq0))))
+            assert angle<1.0, (zname, zq0, angle)
+    print("PASS: native VMD and FBX motion, VMD leg and toe IK, Z-up bindposes, Unicode paths and malformed inputs")
 
 
 if __name__=="__main__":

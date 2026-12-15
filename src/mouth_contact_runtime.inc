@@ -43,6 +43,14 @@ struct MouthRuntime {
  void* eyeRight=nullptr;
  std::array<void*,4> handAnchorBones{};
  void* targetPelvis=nullptr;
+ void* chestLeft=nullptr;
+ void* chestRight=nullptr;
+ void* chestParent=nullptr;
+ void* chestHead=nullptr;
+ bool paizuriHasPrev=false,paizuriHasBasePrev=false;
+ float paizuriRubActivity=0.f,paizuriPrevBaseDist=0.f,paizuriPrevApproachSpeed=0.f,paizuriImpactPulse=0.f;
+ PoseMath::Vector3 paizuriPrevShaft{};
+ PoseMath::Vector3 paizuriPrevAnchor{};
  PoseMath::Vector3 pelvicAnchorLocal{};
  MouthContact::AttachmentAxes pelvicAxesLocal{};
  MouthContact::AttachmentOffsets attachmentOffsets{};
@@ -183,6 +191,16 @@ void UpdateMouthAudio(bool touching){
   interactionAudio.Stop(1);interactionAudio.Stop(2);mouthContact.loopPlaying=false;
  }
 }
+void UpdatePaizuriAudio(bool rubbing){
+ if(!soundSettings.soundLink)rubbing=false;
+ mouthContact.loopRequested=rubbing;
+ interactionAudio.Stop(2);
+ if(rubbing){
+  mouthContact.loopPlaying=interactionAudio.Play(1,L"mouthAudio.wav",soundSettings.wet,true);
+ }else{
+  interactionAudio.Stop(1);mouthContact.loopPlaying=false;
+ }
+}
 void UpdateInteractionVoice(bool playing,bool burst){
  if(!soundSettings.soundLink){
   interactionAudio.Stop(3);interactionAudio.Stop(4);interactionAudio.Stop(5);
@@ -192,7 +210,9 @@ void UpdateInteractionVoice(bool playing,bool burst){
  const auto now=GetTickCount64();
  const bool voiceOn=soundSettings.voice&&soundSettings.voiceVolume>0;
  const bool autoMoan=soundSettings.autoClimaxNoInsert&&mouthContact.target!=MouthContact::Attachment::Mouth;
- const bool eligible=playing&&voiceOn&&!burst&&(mouthContact.target==MouthContact::Attachment::Pelvis||autoMoan);
+ const bool eligible=playing&&voiceOn&&!burst&&
+  (mouthContact.target==MouthContact::Attachment::Pelvis||
+   mouthContact.target==MouthContact::Attachment::Chest||autoMoan);
  if(interactionAudio.moanGrace.Active(eligible,mouthContact.insertedDuringPlayback||autoMoan,now)){
   interactionAudio.Play(3,VoiceClip(L"moan.wav"),soundSettings.voiceVolume,true);
  }else{
@@ -373,6 +393,14 @@ void ClearMouthBinding(){
  mouthContact.eyeLeft=mouthContact.eyeRight=nullptr;
  mouthContact.handAnchorBones={};
  mouthContact.targetPelvis=nullptr;
+ mouthContact.chestLeft=mouthContact.chestRight=mouthContact.chestParent=mouthContact.chestHead=nullptr;
+ mouthContact.paizuriHasPrev=false;
+ mouthContact.paizuriHasBasePrev=false;
+ mouthContact.paizuriRubActivity=0.f;
+ mouthContact.paizuriPrevBaseDist=0.f;
+ mouthContact.paizuriPrevApproachSpeed=0.f;
+ mouthContact.paizuriImpactPulse=0.f;
+ if(!pose.pins||paizuriTouch.targetRoot==pose.reverse.root)paizuriTouch={};
  mouthContact.pins.reset();
  mouthContact.pelvis=mouthContact.jaw=nullptr;
  mouthContact.lips={};
@@ -569,6 +597,56 @@ void BindMouthShapes(Pins& pins){
   if(best>=0)mouthContact.faceShapes.push_back({renderer,mesh,best});
  }
 }
+bool FindChestAnchorBones(const std::string& identity,const std::vector<Pose::FullBone>& bones,Pins& pins,
+                          void*& outLeft,void*& outRight,void*& outParent,void*& outHead){
+ outLeft=outRight=outParent=outHead=nullptr;
+ const auto findExact=[&](std::string_view name)->void*{
+  if(name.empty())return nullptr;
+  for(const auto& bone:bones)if(bone.info.name==name)return bone.bone;
+  return nullptr;
+ };
+ const auto findLower=[&](std::string_view lowerName)->void*{
+  if(lowerName.empty())return nullptr;
+  for(const auto& bone:bones)if(EfmiBridge::Lower(bone.info.name)==lowerName)return bone.bone;
+  return nullptr;
+ };
+ const auto& p=BreastProfileFor(identity);
+ void* right=findExact(p.value("right",std::string{}));
+ void* left=findExact(p.value("left",std::string{}));
+ if(!right||!left){
+  const char* pairs[][2]={
+   {"breast_R_01_jnt","breast_L_01_jnt"},
+   {"R_breast_01_jnt","L_breast_01_jnt"},
+   {"xiong_R_0_skin_jnt","xiong_L_0_skin_jnt"},
+   {"breast_base_R_a_01_jnt","breast_base_L_a_01_jnt"},
+   {"breast_R_base_a_01_jnt","breast_L_base_a_01_jnt"},
+   {"breast_base_R_a_01_jnt_ctrl","breast_base_L_a_01_jnt_ctrl"},
+   {"breast_R_01","breast_L_01"},
+   {"R_breast_01","L_breast_01"},
+   {"xiong_R_0_skin","xiong_L_0_skin"}
+  };
+  for(auto& pair:pairs){
+   right=findExact(pair[0]);left=findExact(pair[1]);
+   if(right&&left)break;
+  }
+ }
+ void* parent=right?pins.Keep(Call(Parent,right)):nullptr;
+ if(!right||!left){
+  // Fallback to clavicles + upper spine on models without dedicated breast joints.
+  left=findLower("bip001_l_clavicle");
+  right=findLower("bip001_r_clavicle");
+  parent=findLower("bip001_spine2");
+  if(!parent)parent=findLower("bip001_spine1");
+ }
+ void* head=findLower("bip001_head");
+ if(!left||!right||!Living(parent)||!head)return false;
+ outLeft=pins.Keep(left);
+ outRight=pins.Keep(right);
+ outParent=parent;
+ outHead=pins.Keep(head);
+ return Living(outLeft)&&Living(outRight)&&Living(outParent)&&Living(outHead);
+}
+
 bool BindMouth(){
  using namespace MouthContact;
  auto pins=std::make_unique<Pins>();
@@ -622,6 +700,13 @@ bool BindMouth(){
     return false;
    }
    mouthContact.targetPelvis=hips;
+  }else if(mouthContact.target==Chest){
+   const std::string targetId=Living(pose.targetModel)?Presets::Identity(ObjectName(pose.targetModel)):workflow.draft.target;
+   if(!FindChestAnchorBones(targetId,bones,*pins,mouthContact.chestLeft,mouthContact.chestRight,
+                            mouthContact.chestParent,mouthContact.chestHead)){
+    mouthContact.status="互動角色缺少胸部定位所需的骨架";
+    return false;
+   }
   }else{
    const bool left=mouthContact.target==LeftHand;
    mouthContact.handAnchorBones={findUnique(left?"Bip001_L_Hand":"Bip001_R_Hand"),
@@ -636,6 +721,11 @@ bool BindMouth(){
   Log("Attachment binding: "+std::string(AttachmentKey(mouthContact.target)));
   finish();
   return true;
+ }
+ {
+  const std::string targetId=Living(pose.targetModel)?Presets::Identity(ObjectName(pose.targetModel)):workflow.draft.target;
+  FindChestAnchorBones(targetId,bones,*pins,mouthContact.chestLeft,mouthContact.chestRight,
+                       mouthContact.chestParent,mouthContact.chestHead);
  }
  void* jaw=nullptr;
  std::set<void*> lower;
@@ -791,7 +881,10 @@ bool BindAttachmentMarker(const std::string& identity,ULONGLONG now){
   b={find("bip001_head"),find("bip001_neck"),find("lipmupjoint"),find("lipmdnjoint")};
  else if(marker.target==Pelvis)
   b={find("bip001_l_thigh"),find("bip001_r_thigh"),find("bip001_spine")};
- else {
+ else if(marker.target==Chest){
+  void* cl=nullptr,*cr=nullptr,*cp=nullptr,*ch=nullptr;
+  if(FindChestAnchorBones(identity,hierarchy,*pins,cl,cr,cp,ch))b={cl,cr,cp,ch};
+ }else {
   const std::string side=marker.target==LeftHand?"bip001_l_":"bip001_r_";
   b={find(side+"hand"),find(side+"finger2"),find(side+"finger1"),find(side+"finger4")};
  }
@@ -817,6 +910,10 @@ bool ReadAttachmentMarkerWorld(ULONGLONG now,PoseMath::Vector3& point){
  AttachmentAxes axes{};
  if(target==Pelvis){
   if(!Living(b[2])||!Value(Position,b[2],d)||!PelvicAnchor(a,c,d,forward,point,&axes))return false;
+ }else if(target==Chest){
+  Vector3 headPos{};
+  if(!Living(b[2])||!Living(b[3])||!Value(Position,b[2],d)||!Value(Position,b[3],headPos)||
+     !ChestAnchor(a,c,d,headPos,forward,point,&axes))return false;
  }else{
   auto up=Subtract(a,c);
   if(!Normalize(up))return false;
@@ -946,11 +1043,88 @@ void PumpMouth(float dt){
   return published;
  };
  const auto& offset=mouthContact.attachmentOffsets[static_cast<size_t>(mouthContact.target)-1];
+ if(mouthContact.target!=Chest&&mouthContact.target!=Mouth&&paizuriTouch.targetRoot==pose.reverse.root){
+  paizuriTouch.active=false;
+ }
+ auto readChestAnchor=[&](Vector3& outAnchor)->bool{
+  Vector3 leftPos{},rightPos{},parentPos{},headPos{},baseAnchor{};
+  PoseMath::Quaternion bodyRot{};
+  AttachmentAxes chestAxes{};
+  const bool ok=Living(mouthContact.chestLeft)&&Living(mouthContact.chestRight)&&
+        Living(mouthContact.chestParent)&&Living(mouthContact.chestHead)&&
+        Value(Position,mouthContact.chestLeft,leftPos)&&Value(Position,mouthContact.chestRight,rightPos)&&
+        Value(Position,mouthContact.chestParent,parentPos)&&Value(Position,mouthContact.chestHead,headPos)&&
+        Value(WorldRotation,pose.reverse.root,bodyRot)&&PoseMath::Normalize(bodyRot)&&
+        ChestAnchor(leftPos,rightPos,parentPos,headPos,PoseMath::Rotate(bodyRot,{0,0,1}),baseAnchor,&chestAxes);
+  if(!ok)return false;
+  outAnchor=OffsetAnchor(baseAnchor,chestAxes,mouthContact.attachmentOffsets[static_cast<size_t>(Chest)-1]);
+  return Finite(outAnchor);
+ };
+ auto updateChestPhysics=[&](const Probe& shaftProbe,const Vector3& chestAnchor,bool chestValid,bool followGate,bool primaryChest)->ChestContactSample{
+  ChestContactSample sample{};
+  if(chestValid){
+   sample=MeasureChestContact(shaftProbe,chestAnchor,followGate);
+   // Track a fixed material point on the penis shaft (not closestPoint!) so passive axial thrusting
+   // by the controlled actor produces full relative velocity even when the partner stays stationary.
+   const Vector3 shaftRef=PoseMath::Lerp(shaftProbe.base,shaftProbe.tip,0.55f);
+   Vector3 relVel{};
+   if(mouthContact.paizuriHasPrev&&std::isfinite(dt)&&dt>1e-4f&&dt<=0.15f){
+    const auto dShaft=Subtract(shaftRef,mouthContact.paizuriPrevShaft);
+    const auto dAnchor=Subtract(chestAnchor,mouthContact.paizuriPrevAnchor);
+    if(MouthContact::Length(dShaft)<0.35f&&MouthContact::Length(dAnchor)<0.35f){
+     relVel=Scale(Subtract(dShaft,dAnchor),1.f/dt);
+    }
+   }
+   mouthContact.paizuriPrevShaft=shaftRef;
+   mouthContact.paizuriPrevAnchor=chestAnchor;
+   mouthContact.paizuriHasPrev=true;
+
+   // Detect pubic/pelvis base bottom-out deceleration against the lower chest for fleshy bounce impulse.
+   const float baseDist=MouthContact::Length(Subtract(shaftProbe.base,chestAnchor));
+   if(mouthContact.paizuriHasBasePrev&&std::isfinite(dt)&&dt>1e-4f&&dt<=0.15f){
+    const float approachSpeed=std::clamp((mouthContact.paizuriPrevBaseDist-baseDist)/dt,-3.f,3.f);
+    if(audioPlaying&&sample.engagement>0.20f&&baseDist<0.165f&&
+       mouthContact.paizuriPrevApproachSpeed>0.16f&&approachSpeed<mouthContact.paizuriPrevApproachSpeed*0.55f){
+     const float pulse=std::clamp((mouthContact.paizuriPrevApproachSpeed-std::max(0.f,approachSpeed))/0.70f,0.f,1.f);
+     mouthContact.paizuriImpactPulse=std::max(mouthContact.paizuriImpactPulse,pulse);
+    }
+    mouthContact.paizuriPrevApproachSpeed=approachSpeed;
+    mouthContact.paizuriImpactPulse*=std::exp(-dt/0.085f);
+    if(mouthContact.paizuriImpactPulse<0.005f)mouthContact.paizuriImpactPulse=0.f;
+   }else{
+    mouthContact.paizuriPrevApproachSpeed=0.f;
+    mouthContact.paizuriImpactPulse=0.f;
+   }
+   mouthContact.paizuriPrevBaseDist=baseDist;
+   mouthContact.paizuriHasBasePrev=true;
+
+   const float rubSpeed=audioPlaying?MouthContact::Length(relVel):0.f;
+   const float blend=std::isfinite(dt)&&dt>0.f?1.f-std::exp(-std::min(dt,0.05f)*10.f):1.f;
+   mouthContact.paizuriRubActivity+=(rubSpeed-mouthContact.paizuriRubActivity)*blend;
+   paizuriTouch.active=sample.engagement>0.02f;
+   paizuriTouch.targetRoot=pose.reverse.root;
+   paizuriTouch.engagement=sample.engagement;
+   paizuriTouch.relativeVel=audioPlaying?relVel:Vector3{};
+   paizuriTouch.impactImpulse=audioPlaying?mouthContact.paizuriImpactPulse:0.f;
+  }else{
+   mouthContact.paizuriHasPrev=false;
+   mouthContact.paizuriHasBasePrev=false;
+   mouthContact.paizuriRubActivity=0.f;
+   mouthContact.paizuriImpactPulse=0.f;
+   if(paizuriTouch.targetRoot==pose.reverse.root)paizuriTouch.active=false;
+  }
+  if(primaryChest){
+   mouthContact.insertedDuringPlayback=audioPlaying&&chestValid&&rendererReady&&sample.active;
+   UpdatePaizuriAudio(audioPlaying&&chestValid&&rendererReady&&sample.active&&mouthContact.paizuriRubActivity>0.035f);
+  }
+  return sample;
+ };
  if(mouthContact.target!=Mouth){
-  UpdateMouthAudio(false);
   Vector3 anchor{},audioAnchor{};
   bool valid=false;
   const bool pelvic=mouthContact.target==Pelvis;
+  const bool chest=mouthContact.target==Chest;
+  if(!chest)UpdateMouthAudio(false);
   if(pelvic){
    ReferenceMatrix transform{};
    valid=Living(mouthContact.targetPelvis)&&Value(LocalToWorld,mouthContact.targetPelvis,transform);
@@ -958,17 +1132,22 @@ void PumpMouth(float dt){
     audioAnchor=MouthTransformPoint(transform,mouthContact.pelvicAnchorLocal);
     anchor=MouthTransformPoint(transform,OffsetAnchor(mouthContact.pelvicAnchorLocal,mouthContact.pelvicAxesLocal,offset));
    }
+  }else if(chest){
+   valid=readChestAnchor(anchor);
   }else valid=ReadPalmAnchor(mouthContact.handAnchorBones,mouthContact.target==LeftHand,offset,anchor);
   valid=valid&&Finite(anchor);
   if(valid)MarkAttachmentWorld(mouthContact.target,anchor);
   const auto direction=Subtract(anchor,probe.base);
   Vector3 relative{};
-  if(valid&&pelvic)valid=ToLocalDelta(x,y,z,direction,relative);
-  const auto approach=valid&&pelvic?FollowPelvis({pivot,tip},Add(pivot,relative)):PelvicApproach{};
-  const auto gate=valid&&!pelvic?FollowPoint(probe,anchor,mouthContact.following):approach.gate;
+  if(valid&&(pelvic||chest))valid=ToLocalDelta(x,y,z,direction,relative);
+  const auto approach=valid&&(pelvic||chest)?FollowPelvis({pivot,tip},Add(pivot,relative)):PelvicApproach{};
+  const auto gate=valid&&!pelvic&&!chest?FollowPoint(probe,anchor,mouthContact.following):approach.gate;
   mouthContact.following=rendererReady&&gate==FollowGate::Accepted;
   if(pelvic&&mouthContact.following)mouthContact.followRotation=approach.rotation;
-  else{
+  else if(chest){
+   const auto targetRot=mouthContact.following?approach.rotation:PoseMath::Quaternion{};
+   mouthContact.followRotation=PoseMath::Nlerp(mouthContact.followRotation,targetRot,step);
+  }else{
    const auto rotation=mouthContact.following?aim(direction):PoseMath::Quaternion{};
    mouthContact.followRotation=PoseMath::Nlerp(mouthContact.followRotation,rotation,step);
   }
@@ -989,6 +1168,10 @@ void PumpMouth(float dt){
    mouthContact.liquidPelvisOutDir=outDir;
    mouthContact.liquidPelvisPos=Add(shaftCenterAtOrifice,Scale(outDir,0.008f));
   }
+  ChestContactSample chestSample{};
+  if(chest){
+   chestSample=updateChestPhysics({probe.base,published?aimedTip:probe.tip},anchor,valid,mouthContact.following,true);
+  }
   if(pelvic&&valid&&rendererReady&&audioPlaying)
    mouthContact.insertedDuringPlayback=audioPlaying&&CrossesPelvicAnchor({probe.base,published?aimedTip:probe.tip},anchor);
   const float tipGap=valid?MouthContact::Length(Subtract(anchor,aimedTip)):0.f;
@@ -1008,9 +1191,10 @@ void PumpMouth(float dt){
   else if(published&&mouthContact.renderCount&&now-mouthContact.submittedAt>500&&
           mouthContact.renderCount()==mouthContact.renderCountAtSubmit)
    mouthContact.status="已送出追蹤資料，等待 EFMI 繪製 DIH";
-  else if(pelvic&&mouthContact.following&&attachmentUsesRyu&&approach.reach>approach.length+.01f)
+  else if((pelvic||chest)&&mouthContact.following&&attachmentUsesRyu&&approach.reach>approach.length+.01f)
    mouthContact.status="定位點超出模型長度，請微調站位或吸附點";
-  else if(mouthContact.following)mouthContact.status=pelvic?"DIH 軸線已對準骨盆定位點":"DIH 末端追蹤接觸點";
+  else if(chest&&chestSample.active)mouthContact.status="DIH 軸線已對準乳溝（乳交互動中）";
+  else if(mouthContact.following)mouthContact.status=pelvic?"DIH 軸線已對準骨盆定位點":chest?"DIH 軸線已對準乳溝定位點":"DIH 末端追蹤接觸點";
   else mouthContact.status="等待 DIH 靠近吸附點";
   if(now-mouthContact.lastTrace>1500){
    mouthContact.lastTrace=now;
@@ -1062,6 +1246,13 @@ void PumpMouth(float dt){
  const auto& rotation=mouthContact.followRotation;
  const bool published=publish();
  if(published)probe.tip=bufferWorld(RotateAround(pivot,rotation,tip));
+ // Coexisting Paizuri + Blowjob (乳口交): when the shaft passes through cleavage en route to the mouth,
+ // simultaneously drive breast squeeze & axial thrust jiggle without interrupting mouth lip/audio behavior.
+ {
+  Vector3 coexistChestAnchor{};
+  const bool coexistChestValid=readChestAnchor(coexistChestAnchor);
+  updateChestPhysics(probe,coexistChestAnchor,coexistChestValid,false,false);
+ }
  float target=0,thickness=0;
  bool touching=false,retainedOverlap=false,inserted=false;
  if(lipReference){

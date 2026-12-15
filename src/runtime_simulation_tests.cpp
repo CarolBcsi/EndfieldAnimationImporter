@@ -262,7 +262,7 @@ int main(){
 
  auto scaleMethod=methods[LocalScale].resolved.method_info;methods[LocalScale].resolved.method_info=nullptr;boneTarget=fullSettings;Check(!BeginPose()&&pins==0&&owners.empty(),"missing scale API rejects requested scale without changing pose");methods[LocalScale].resolved.method_info=scaleMethod;boneTarget=Bones::Settings{};auto partnerOffset=Bones::Defaults();partnerOffset[1]=5;partnerOffset[3]=20;partnerOffset[6]=.8f;Check(boneTarget.Set("1|@root",partnerOffset)&&BeginPose(Mode::Standing),"partner full root calibration binds both owned roots");auto partnerBaselineScale=targetRoot.scale;for(int i=0;i<90&&pose.pins;++i){RemoveBoneLayer(true);ApplyPose();ApplyBoneLayer();}Check(pose.pins&&std::abs(targetRoot.scale.x-partnerBaselineScale.x*.8f)<.00001f,"partner scale follows its own calibration");StopPose("partner root calibration restore",true);Check(pins==0&&owners.empty()&&PoseMath::SamePosition(targetRoot.scale,partnerBaselineScale),"partner root scale restores before releasing dual leases");
  boneTarget=Bones::Settings{};Check(boneTarget.Set("0|missing[0]",headOffset)&&!BeginPose()&&pins==0&&owners.empty(),"missing configured bone fails before acquiring resources");boneTarget=Bones::Settings{};Check(Message("bones-page","{\"command\":\"bones_get\",\"offset\":0}")==BE_Result_Ok&&Presets::Json::parse(replyBody).contains("bones"),"bone metadata pages are exposed to UI");auto boneMessage=Presets::Json{{"command","bone_set"},{"key",headKey},{"field",5},{"value",25},{"generation",boneGeneration}}.dump();Check(Message("bones-value",boneMessage.c_str())==BE_Result_Ok&&replyResult==BE_Result_Ok&&boneTarget.Get(headKey)[5]==25,"live UI bone update targets scanned key");auto stale=Presets::Json::parse(boneMessage);stale["generation"]=boneGeneration+1;Message("stale",stale.dump().c_str());Check(replyResult!=BE_Result_Ok&&boneTarget.Get(headKey)[5]==25,"stale skeleton page cannot update new actor mapping");boneTarget=Bones::Settings{};
- bool uiOpen=false,previousF8=false;Check(InteractionPanel::ToggleOpen(true,true,previousF8,uiOpen)&&uiOpen,"F8 edge opens UI");Check(!InteractionPanel::ToggleOpen(true,true,previousF8,uiOpen)&&uiOpen,"held F8 does not close UI");InteractionPanel::ToggleOpen(false,true,previousF8,uiOpen);Check(InteractionPanel::ToggleOpen(true,true,previousF8,uiOpen)&&!uiOpen,"second F8 edge closes UI");Check(!InteractionPanel::GameInputAllowed(true,true)&&InteractionPanel::GameInputAllowed(true,false),"editing UI excludes gameplay hotkeys and movement");animationLibrary.clear();presetBank=Presets::Bank{};
+ bool uiOpen=false,previousF8=false;Check(InteractionPanel::ToggleOpen(true,true,previousF8,uiOpen)&&uiOpen,"F8 edge opens UI");Check(!InteractionPanel::ToggleOpen(true,true,previousF8,uiOpen)&&uiOpen,"held F8 does not close UI");InteractionPanel::ToggleOpen(false,true,previousF8,uiOpen);Check(InteractionPanel::ToggleOpen(true,true,previousF8,uiOpen)&&!uiOpen,"second F8 edge closes UI");Check(!InteractionPanel::GameInputAllowed(true,true)&&InteractionPanel::GameInputAllowed(true,false),"editing UI excludes gameplay hotkeys and movement");animationLibrary.clear();animationOrder.clear();presetBank=Presets::Bank{};
  host=nullptr;
  if(!failures)std::puts("PASS: simulated runtime binding, non-accumulation, restoration, actor rejection, lease conflict, ambiguous bones, write failure and cleanup");
  boneTarget=Bones::Settings{};selectedClip="absolute_test";
@@ -346,6 +346,32 @@ int main(){
  Bones::Settings wideSettings;auto wide=Bones::Defaults();wide[0]=-200;wide[2]=200;Check(wideSettings.Set("1|@root",wide),"root X Z accepts doubled range");Bones::Settings wideRead;Check(wideRead.Read(wideSettings.Encode()),"expanded root range survives export import");wide[1]=101;Check(!wideSettings.Set("1|@root",wide),"root Y retains old range");wide[1]=0;wide[0]=-201;Check(!wideSettings.Set("1|@root",wide),"root X still validates expanded boundary");auto savedMainValues=mainValues;mainValues[1]=58;boneTarget.Set("0|@root",mainValues);ApplyPose();ApplyBoneLayer();auto mainAt58=root.position,partnerAt58=targetRoot.position;mainValues[1]=60;boneTarget.Set("0|@root",mainValues);for(int i=0;i<80;++i){ApplyPose();ApplyBoneLayer();}Check(std::abs(root.position.y-mainAt58.y-.02f)<.00002f&&std::abs(targetRoot.position.y-partnerAt58.y-.02f)<.00002f,"manager Y 58 to 60 carries both actors two centimeters");boneTarget.Set("0|@root",savedMainValues);ApplyPose();ApplyBoneLayer();host=&transport;for(int step=830;step<=890;++step){auto command=Presets::Json{{"command","bone_set"},{"key","1|@root"},{"field",1},{"value",step*.1f},{"generation",boneGeneration}}.dump();Check(Message("drag",command.c_str())==BE_Result_Ok&&replyResult==BE_Result_Ok,"drag update accepted through real native transport");PumpPose();auto expected=SceneLayout::Build(pose.placement.anchor,pose.placement.anchorRotation,pose.partnerPlacement.anchor,pose.partnerPlacement.anchorRotation,boneTarget.Get("0|@root"),boneTarget.Get("1|@root"));Check(pose.pins&&PoseMath::SamePosition(targetRoot.position,expected.partnerPosition),"drag transport and full pump retain linear root position");}host=nullptr;
  host=&transport;Check(Message("pause","{\"command\":\"animation_pause\",\"paused\":false}")==BE_Result_Ok&&!pose.clipPaused&&replyBody.find("time")!=std::string::npos,"pause transport resumes source clock and returns frozen time");host=nullptr;
 StopPose("scene B restore",true);Check(pins==0&&owners.empty()&&PoseMath::SamePosition(root.position,{-8,0,5})&&PoseMath::SamePosition(targetRoot.position,{-8,0,3})&&PoseMath::SameRotation(root.rotation,PoseMath::YawPitch(90,0)),"shared scene offset restores both roots and leases");
+ {
+  auto zeroYawJson=absolute;zeroYawJson["id"]="zero_yaw_test";zeroYawJson["partner_yaw"]=0.f;
+  ImportedAnimation::Clip zeroYawClip;Check(zeroYawClip.Read(zeroYawJson)&&zeroYawClip.partnerYaw==0.f,"partner_yaw 0 parses cleanly");
+  auto zeroYawSliceJson=ImportedAnimation::Slice(zeroYawClip,.25f,.75f,"zero_yaw_slice","零旋轉片段");
+  ImportedAnimation::Clip zeroYawSliced;Check(zeroYawSliced.Read(zeroYawSliceJson)&&zeroYawSliced.partnerYaw==0.f,"slice preserves partner_yaw 0");
+  auto badYawJson=zeroYawJson;badYawJson["partner_yaw"]=240.f;Check(!zeroYawSliced.Read(badYawJson),"out-of-range partner_yaw rejected");
+  auto prevClip=selectedClip;auto prevDraftAnim=workflow.draft.animation;
+  animationLibrary["zero_yaw_test"]=std::make_shared<ImportedAnimation::Clip>(zeroYawClip);
+  selectedClip="zero_yaw_test";workflow.draft.animation="clip:zero_yaw_test";
+  boneTarget=Bones::Settings{};root.position={10,0,20};root.rotation=PoseMath::YawPitch(90,0);targetRoot.position={11,0,20};targetRoot.rotation={};
+  Check(BeginPose(Mode::Custom)&&PoseMath::SameRotation(pose.partnerPlacement.anchorRotation,pose.placement.anchorRotation),"partner_yaw 0 aligns partner anchor without 180 flip");
+  {
+   auto savedPairs=pairedAnimations;
+   auto entry=workflow.draft;entry.controlled=Presets::ValidCharacter(lastControlled)?lastControlled:entry.controlled;entry.target="chr_0004_pelica";entry.animation="clip:zero_yaw_test";
+   pairedAnimations.Create(entry,"標記星號測試");
+   auto playingSnap=PanelRead();
+   auto hasStar=[&](const std::string& cid)->bool{for(size_t k=0;k<playingSnap.targets.size()&&k<playingSnap.targetHasSavedParams.size();++k)if(playingSnap.targets[k]==cid)return playingSnap.targetHasSavedParams[k];return false;};
+   Check(hasStar("chr_0004_pelica")&&!hasStar("chr_0005_chen"),"playing animation marks only characters with saved params");
+   StopPose("zero yaw restore",true);
+   auto idleSnap=PanelRead();
+   bool anyIdleStar=false;for(bool v:idleSnap.targetHasSavedParams)anyIdleStar|=v;
+   Check(!anyIdleStar,"stopped animation clears saved-param star markers");
+   pairedAnimations=std::move(savedPairs);
+  }
+  animationLibrary.erase("zero_yaw_test");selectedClip=prevClip;workflow.draft.animation=prevDraftAnim;
+ }
  boneTarget=Bones::Settings{};root.position=savedMainPosition;targetRoot.position=savedPartnerPosition;root.rotation=savedMainFacing;targetRoot.rotation=savedPartnerFacing;
  host=&transport;active=true;workflow.draft.animation="handshake";PanelExecute({InteractionPanel::Action::DraftMotion,0,0,"clip:absolute_test"});Check(workflow.draft.animation=="clip:absolute_test","native animation menu selects explicit animation rather than cycling");PanelExecute({InteractionPanel::Action::DraftMotion,0,0,"clip:missing"});Check(workflow.draft.animation=="clip:absolute_test","native menu rejects missing animation without altering selection");
  Check(Message("loop","{\"command\":\"calibration_loop\",\"enabled\":true}")==BE_Result_Ok&&calibrationLoop,"loop selection transport accepted");calibrationMode=true;Check(BeginPose(Mode::Custom),"loop preview starts");pose.started=GetTickCount64()-200000;for(int i=0;i<220&&pose.pins;++i)PumpPose();Check(pose.pins&&pose.loopCount>=1&&owners.size()==2,"loop keeps actors and calibration alive past clip end and ordinary timeout");pose.clipPaused=true;auto loopPauseTime=pose.clipTime;for(int i=0;i<10;++i)PumpPose();Check(pose.pins&&pose.clipTime==loopPauseTime,"loop pause preserves frame");pose.clipPaused=false;pose.started=GetTickCount64();Message("loop","{\"command\":\"calibration_loop\",\"enabled\":false}");for(int i=0;i<150&&pose.pins;++i)PumpPose();Check(!pose.pins&&pins==0&&owners.empty(),"disabling loop ends current cycle and restores both actors");host=nullptr;
@@ -624,6 +650,27 @@ StopPose("scene B restore",true);Check(pins==0&&owners.empty()&&PoseMath::SamePo
   Check(SetAttachmentOffset(1,0,4)&&mouthContact.attachmentOffsets[1][0]==2&&
         workflow.draft.ryuAttachment->offsets[1][0]==4,
         "editing another partner preserves the playing shortcut and updates the draft");
+  {
+   // Verify ChestAnchor, MeasureChestContact, and backward-compatible 4-row vs 5-row attachment JSON.
+   PoseMath::Vector3 chestAnchor{};
+   MouthContact::AttachmentAxes chestAxes{};
+   Check(MouthContact::ChestAnchor({-0.08f,1.2f,0.05f},{0.08f,1.2f,0.05f},{0.f,1.15f,0.f},{0.f,1.55f,0.f},{0.f,0.f,1.f},chestAnchor,&chestAxes),
+         "ChestAnchor computes valid cleavage center and axes");
+   Check(chestAnchor.z>0.08f&&std::abs(chestAnchor.x)<0.001f,"ChestAnchor lies forward in the cleavage midpoint");
+   const auto chestHit=MouthContact::MeasureChestContact({{0.f,1.08f,0.095f},{0.f,1.30f,0.095f}},chestAnchor,false);
+   Check(chestHit.active&&chestHit.engagement>0.8f,"shaft passing through cleavage activates chest contact and engagement");
+   const auto chestMiss=MouthContact::MeasureChestContact({{0.f,1.08f,0.35f},{0.f,1.30f,0.35f}},chestAnchor,false);
+   Check(!chestMiss.active&&chestMiss.engagement==0.f,"distant shaft does not trigger chest contact");
+   Presets::Json legacyFourRow={{"target","pelvis"},{"volume",80},{"offsets_cm",{{0,0,0},{1,2,3},{0,0,0},{0,0,0}}}};
+   auto parsedLegacy=Presets::Attachments::Read(legacyFourRow);
+   Check(parsedLegacy&&parsedLegacy->target==MouthContact::Attachment::Pelvis&&parsedLegacy->offsets[1][2]==3&&
+         parsedLegacy->offsets[4][0]==0&&parsedLegacy->offsets[4][2]==0,
+         "legacy 4-row attachment JSON loads cleanly with zeroed chest offset");
+   Presets::Json chestFiveRow={{"target","chest"},{"volume",90},{"offsets_cm",{{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0.5f,-1.0f,1.5f}}}};
+   auto parsedChest=Presets::Attachments::Read(chestFiveRow);
+   Check(parsedChest&&parsedChest->target==MouthContact::Attachment::Chest&&std::abs(parsedChest->offsets[4][2]-1.5f)<1e-4f,
+         "new 5-row chest attachment JSON round-trips cleanly");
+  }
   attachmentUsesRyu=false;
   attachmentMarker={};
   workflow.draft=previousDraft;
@@ -888,6 +935,23 @@ StopPose("scene B restore",true);Check(pins==0&&owners.empty()&&PoseMath::SamePo
    animationLibrary.clear();animationOrder.clear();pairedAnimations={};std::filesystem::remove_all(dir);
    ImportPairArchive(archive);
    Check(pairedAnimations.pairs.size()==1&&animationLibrary.contains(key)&&std::filesystem::exists(source),"fresh machine needs no original source files");
+   {
+    auto secondData=data;secondData["id"]="arm_rotation_test_second";secondData["name"]="second clip";
+    auto secondSource=dir/"arm_rotation_test_second.json";
+    Check(ImportAnimation(secondData),"second clip imported for selective export");
+    {std::ofstream file(secondSource);file<<secondData.dump();}
+    Presets::Entry secondEntry;secondEntry.enabled=true;secondEntry.animation="clip:arm_rotation_test_second";
+    auto secondId=pairedAnimations.Create(secondEntry,"second_only");
+    bool emptyRejected=false;std::vector<std::string> none{};
+    try{ExportPairArchive(temp/"empty.zip",&none);}catch(...){emptyRejected=true;}
+    Check(emptyRejected,"empty selective export rejected");
+    std::vector<std::string> onlySecond{secondId};
+    auto subsetArchive=temp/"subset.zip";
+    ExportPairArchive(subsetArchive,&onlySecond);
+    animationLibrary.clear();animationOrder.clear();pairedAnimations={};std::filesystem::remove_all(dir);
+    ImportPairArchive(subsetArchive);
+    Check(pairedAnimations.pairs.size()==1&&pairedAnimations.pairs[0].name=="second_only"&&animationLibrary.contains("arm_rotation_test_second")&&!animationLibrary.contains(key),"selective pair export packages only checked pairs and their clips");
+   }
    auto count=animationLibrary.size();auto snapshot=pairedAnimations.Encode();
    PairZip::Package bad;bad.Add(L"/pairs.json",snapshot.dump());bad.Save(temp/"bad.zip");
    bool rejected=false;try{ImportPairArchive(temp/"bad.zip");}catch(...){rejected=true;}

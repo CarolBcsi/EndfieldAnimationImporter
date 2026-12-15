@@ -25,7 +25,7 @@ A controlled animation is tied to the Endministrator selected during import. If 
 
 - Use the timeline slider, **Previous Frame**, or **Next Frame** to seek. The slider shows the current time and total duration on the right. To loop a section, open **Trim Animation**, mark the start and end, then enable **Loop Range**.
 - Enable **Sync Controlled / Partner Animations** to operate both timelines together.
-- In **Bone Settings**, click **Refresh All Bones** and expand **All Bone Parameters**. **Partner** appears above **Controlled Character Bones**. Adjust the character root to move or rotate the whole character. Drag sliders or click their values on the right to type exact numbers. Offsets use centimeters and angles use degrees.
+- In **Bone Settings**, click **Refresh All Bones** and expand **All Bone Parameters**. **Partner** appears above **Controlled Character Bones**. Adjust the character root to move or rotate the whole character. Drag sliders or click their values on the right to type exact numbers. Offsets use centimeters and angles use degrees. Enable **Bone Adjustment Mode** to display a 3D skeleton overlay for both characters; in Free Camera, left-click any joint to jump directly to its sliders.
 - Choose a **Support Mode** to pin one foot or knee. Use the character root's Y offset to adjust height. Stop and play again to reset the support point.
 
 Press **Num0** or **Esc** to return to the game.
@@ -36,11 +36,11 @@ Press **Num0** or **Esc** to return to the game.
 2. Open **Interaction Presets**, assign a paired animation to a numpad slot from **1–9**, and click **Save Settings** (**Save Hotkeys and Slots** in the web panel).
 3. Turn on **Num Lock** and return to the game. Press the slot key to play, press it again to stop, or press another assigned key to switch.
 
-Use **Rename** or **Delete** under **Paired Animations**. Deleting a pair clears its hotkeys and keeps the source animations in the library. To support another partner with the same pair, switch characters, recalibrate, and click **Add Support for Current Partner**. After recalibrating a supported partner, click **Update Current Partner Parameters**. Enable **Enable Cross-Character Animation Reuse** to play with a partner who has no saved parameters.
+Use **Rename** or **Delete** under **Paired Animations**. Deleting a pair clears its hotkeys and keeps the source animations in the library. To support another partner with the same pair, switch characters, recalibrate, and click **Add Support for Current Partner**. After recalibrating a supported partner, click **Update Current Partner Parameters**. While an animation is playing, partners who already have saved parameters for the active pair are marked with `*` in the top-right **Partner** dropdown. Enable **Enable Cross-Character Animation Reuse** to play with a partner who has no saved parameters.
 
-### Share all paired animations
+### Share paired animations
 
-In the Num0 panel, open **Module Settings → Calibration → Paired Animations**, select **Export All Paired Animations**, and share the ZIP. The recipient selects **Import Paired Animations** and opens the ZIP directly. Pairs, character-specific calibration, and referenced clips are appended to the library. Existing pairs and hotkeys are preserved. Assign hotkeys to the imported pairs. Install any EFMI appearances used by the pair separately.
+In the Num0 or web panel, open **Module Settings → Calibration → Paired Animations**, check the pairs you want to share on the left (or use **Select All** / **Clear All**), and click **Export Selected Pairs** to create a ZIP. Only the checked pairs, their character-specific calibrations, and referenced clips are included. The recipient clicks **Import Paired Animations** and opens the ZIP directly. Existing pairs and hotkeys are preserved; assign hotkeys to the newly imported pairs. Install any EFMI appearances used by the pair separately.
 
 ### Play multiple pairs in one scene
 
@@ -67,9 +67,12 @@ If outfit hotkeys conflict with game controls, select **Disable appearance mod h
 
 Switch to the male Endministrator and enable Ryu or another EFMI appearance that supports contact. Enable one at a time. Contact settings are saved per paired animation and partner.
 
-1. Select the paired animation and partner. Open **Settings → Attachment Settings**, choose a contact mode, and play the animation to preview it.
-2. Use the XYZ sliders to adjust position and depth while watching the green marker. Click **Reset Attachment Settings** to reset contact for the current appearance and partner only.
+1. Select the paired animation and partner. Open **Settings → Attachment Settings**, choose a contact mode (**Mouth**, **Pelvic**, **Chest**, **Left Hand**, or **Right Hand**), and play the animation to preview it.
+2. Use the XYZ sliders to adjust position and depth while watching the green marker. Click **Reset Attachment Settings** to reset contact for the current appearance and partner only (this also resets the hand-breast anchor offsets).
 3. For a new pair, click **Save Paired Animation**. For an existing pair, click **Add Support for Current Partner** or **Update Current Partner Parameters** to save.
+
+- **Chest Contact (Paizuri) & Oral-Paizuri Coexistence**: Selecting **Chest Contact (Paizuri)** aligns to the partner's cleavage and drives double-breast squeezing, thrusting friction and rebound (including passive paizuri where only the controlled character thrusts), plus climax progress, expressions, voice, wet friction SFX, and external ejaculation. When **Mouth Contact** is active and the motion also passes through the cleavage, breast squeezing and friction trigger automatically alongside mouth tracking without interfering with lip shapes or oral SFX.
+- **Hand-to-Breast Physics & Anchor Tuning**: Under **Chest Contact (Paizuri)**, you can independently enable **Breast-to-Partner Hands** and **Breast-to-Controlled Hands** (individually or together, even when the main **Breast Physics** toggle is off, and compatible with Group Scene Mode). Each hand independently cups, squeezes, and moves the corresponding breast according to grip and approach angle. Use **Palm Anchor (Wrist→Fingers %)** and **Hand-Breast X In/Out / Y Up/Down / Z Fwd/Back (cm)** directly below to fine-tune the palm-to-breast contact point in real time (X is automatically mirrored for left and right breasts).
 
 ## Expression settings
 
@@ -142,7 +145,7 @@ You can fine-tune **World Scale**, **IPD Scale**, **VR Render Scale**, **RCAS Sh
 | An appearance is visible in-game but missing from the list | Open **External Models → Mod Scan** and click **Rescan**. |
 | An appearance requires a newer EFMI version | Update EAI or use a compatible version of the appearance. |
 | An appearance or adjustment does not apply | Check the `mod` subfolder, character, and dependencies. Rescan and save. Press **F10** if a reload is needed. |
-| Expression progress bar does not advance | Confirm **Interaction Climax Auto-Link** is checked and the animation is playing; when mouth or pelvic contact is active, adjust attachment offsets so contact enters range. |
+| Expression progress bar does not advance | Confirm **Expression Climax Link** is checked and the animation is playing; when mouth, pelvic, or chest contact is active, adjust attachment offsets so contact enters range. |
 | VR headset does not connect or shows no image | Verify **VR Launch Mode** is checked in the launcher, the headset is connected with your streaming app set as the active OpenXR runtime, and press **F8** after the scene finishes loading. |
 
 When reporting an issue, use **Open Logs** in the launcher to collect `launch.log` and `host.log`, and include your EAI version, characters, and steps to reproduce. To back up settings and animations, click **Open Data Folder** in the launcher and copy the entire `Endfield` folder (located at `%LOCALAPPDATA%\AnimationImporter\Endfield`).

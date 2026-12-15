@@ -90,19 +90,64 @@ def target_reference(data, actor=1):
         lod0 = 'lod0' in lower
         return (0 if shadow else 1, required, 2 if (body and lod0) else (1 if body else 0), 1 if lod0 else 0, len(p['bones']))
     palettes.sort(key=palette_rank, reverse=True)
+    rot_x_neg90 = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
+    rot_x_pos90 = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
+    def detect_bind_correction(palette, raw_to_model):
+        ys, zs = [], []
+        for bone in palette['bones']:
+            try:
+                bind = matrix(bone['inverse_bind_matrix'])
+                if abs(bind.determinant()) < 1e-12:
+                    continue
+                resolved = rigid(raw_to_model @ bind.inverted())
+            except ValueError:
+                continue
+            ys.append(resolved.translation.y)
+            zs.append(resolved.translation.z)
+        if not ys:
+            return None
+        avg_y = sum(ys) / len(ys)
+        avg_z = sum(zs) / len(zs)
+        span_y = max(ys) - min(ys)
+        span_z = max(zs) - min(zs)
+        if (avg_y > 0.35 and abs(avg_z) < 0.35 and avg_y > abs(avg_z) * 2.0) or (
+                span_y > 0.35 and span_y > span_z * 2.0 and avg_y > 0.2):
+            return Matrix.Identity(4)
+        if (avg_z > 0.35 and abs(avg_y) < 0.35 and avg_z > abs(avg_y) * 2.0) or (
+                span_z > 0.35 and span_z > span_y * 2.0 and avg_z > 0.2):
+            return rot_x_neg90
+        if (avg_z < -0.35 and abs(avg_y) < 0.35 and -avg_z > abs(avg_y) * 2.0) or (
+                span_z > 0.35 and span_z > span_y * 2.0 and avg_z < -0.2):
+            return rot_x_pos90
+        return None
     inverse_root = None
-    valid_palettes = []
+    raw_palettes = []
+    primary_raw = None
+    primary_correction = None
     for palette in palettes:
         try:
             root_inv = matrix(palette['root_world_to_local'])
             renderer_world = matrix(palette['renderer_local_to_world'])
-            to_model = root_inv @ renderer_world
-            if to_model.to_3x3().determinant() <= 1e-9:
+            raw_to_model = root_inv @ renderer_world
+            if raw_to_model.to_3x3().determinant() <= 1e-9:
                 continue
         except (KeyError, ValueError):
             continue
         if inverse_root is None:
             inverse_root = root_inv
+        correction = detect_bind_correction(palette, raw_to_model)
+        if correction is not None and primary_correction is None:
+            primary_raw = raw_to_model
+            primary_correction = correction
+        raw_palettes.append((palette, raw_to_model, correction))
+    valid_palettes = []
+    for palette, raw_to_model, correction in raw_palettes:
+        if correction is None and primary_correction is not None and primary_raw is not None:
+            qa = raw_to_model.to_quaternion().normalized()
+            qb = primary_raw.to_quaternion().normalized()
+            if math.degrees(2 * math.acos(min(1.0, abs(qa.dot(qb))))) < 5.0:
+                correction = primary_correction
+        to_model = (correction @ raw_to_model) if correction is not None else raw_to_model
         valid_palettes.append((palette, to_model))
     if inverse_root is None:
         raise ValueError('No valid partner mesh bindposes; connect and refresh skeleton with the new module')
@@ -445,7 +490,7 @@ def run(args, loader=None, mapper=None, kind='fbx'):
             tracks.append(track)
         data={'format':'endfield-interaction-animation','version':2,'rotation_space':'absolute_local',
               'target_character':character,'id':clip_id,'name':label,
-              'duration':round(end-start,6),'distance':1.2,
+              'duration':round(end-start,6),'distance':1.2,'partner_yaw':0.0,
               'actors':[{'role':actor,'tracks':tracks}]}
         file=args.output/(clip_id+'.interaction-animation.json')
         file.write_text(json.dumps(data,ensure_ascii=False,separators=(',',':')),encoding='utf-8')

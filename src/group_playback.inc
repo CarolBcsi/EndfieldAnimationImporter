@@ -185,7 +185,11 @@ void SpawnGroupPair(int index){
    SpawnInvoke(spawnContracts.setActive,object,args,&success);
    return success&&t&&WriteValue(SetPosition,t,pos)&&WriteValue(SetWorldRotation,t,rot);
   };
-  ok=place(g->main,position,rotation)&&place(g->partner,Handshake::Add(position,PoseMath::Rotate(rotation,{0,0,1.2f})),PoseMath::Multiply(rotation,PoseMath::YawPitch(180,0)));
+  float partnerYaw=180.f;
+  if(entry.animation.starts_with("clip:")){
+   if(auto it=animationLibrary.find(entry.animation.substr(5));it!=animationLibrary.end()&&it->second)partnerYaw=it->second->partnerYaw;
+  }
+  ok=place(g->main,position,rotation)&&place(g->partner,Handshake::Add(position,PoseMath::Rotate(rotation,{0,0,1.2f})),PoseMath::Multiply(rotation,PoseMath::YawPitch(partnerYaw,0)));
   if(!ok)panelStatus="生成角色定位失敗";
  }
  if(ok){
@@ -224,6 +228,10 @@ void PumpGroupPairs(float dt){
    g.breastState.enabled=breast.enabled;
    g.breastState.automatic=true;
    g.breastState.automaticMain=false;
+   g.breastState.handTouchPartner=breast.handTouchPartner;
+   g.breastState.handTouchControlled=breast.handTouchControlled;
+   g.breastState.handPalmPosPct=breast.handPalmPosPct;
+   g.breastState.handOffsetCm=breast.handOffsetCm;
    if(breast.reset)g.breastState.reset=true;
    GroupScope scope(g);
    RemoveBreastLayer();RemoveAhegaoLayer();RemoveMouthLayer();

@@ -24,8 +24,8 @@ struct Entrance {
 };
 struct Probe {Vector3 base,tip;};
 
-enum class Attachment {Off,Mouth,Pelvis,LeftHand,RightHand};
-inline constexpr std::array<std::string_view,5> AttachmentKeys{"off","mouth","pelvis","left_hand","right_hand"};
+enum class Attachment {Off,Mouth,Pelvis,LeftHand,RightHand,Chest};
+inline constexpr std::array<std::string_view,6> AttachmentKeys{"off","mouth","pelvis","left_hand","right_hand","chest"};
 inline std::string_view AttachmentKey(Attachment target){return AttachmentKeys[static_cast<size_t>(target)];}
 inline constexpr size_t AttachmentCount=AttachmentKeys.size()-1;
 inline constexpr std::array<float,3> AttachmentOffsetLimits{5,10,10};
@@ -188,6 +188,63 @@ inline bool PelvicAnchor(Vector3 left,Vector3 right,Vector3 spine,Vector3 bodyFo
  if(axes)*axes={Cross(up,forward),up,forward};
  anchor=Add(hips,Scale(Subtract(Scale(forward,.27f),Scale(up,.24f)),width));
  return Finite(anchor);
+}
+
+// Compute cleavage center & chest axes from left/right breast bones (or clavicles), chest spine, and head.
+inline bool ChestAnchor(Vector3 leftBreast,Vector3 rightBreast,Vector3 chestParent,Vector3 head,
+                        Vector3 bodyForward,Vector3& anchor,AttachmentAxes* axes=nullptr){
+ if(!Finite(leftBreast)||!Finite(rightBreast)||!Finite(chestParent)||!Finite(head)||!Finite(bodyForward))return false;
+ const auto mid=Scale(Add(leftBreast,rightBreast),.5f);
+ auto up=Subtract(head,chestParent);
+ if(!Normalize(up))return false;
+ auto across=Subtract(rightBreast,leftBreast);
+ across=Subtract(across,Scale(up,Dot(across,up)));
+ if(!Normalize(across)){
+  across=Cross(up,bodyForward);
+  if(!Normalize(across))return false;
+ }
+ auto forward=Cross(across,up);
+ if(!Normalize(forward))return false;
+ if(Dot(forward,bodyForward)<0){
+  forward=Scale(forward,-1.f);
+  across=Scale(across,-1.f);
+ }
+ auto right=Cross(up,forward);
+ if(!Normalize(right))return false;
+ if(axes)*axes={right,up,forward};
+ // Breast bone joints sit near the ribcage wall; push ~4.5 cm forward into the cleavage valley.
+ anchor=Add(mid,Scale(forward,.045f));
+ return Finite(anchor);
+}
+
+struct ChestContactSample {
+ bool active=false;
+ float radialDistance=1e9f;
+ float along=0.f;
+ float length=0.f;
+ float engagement=0.f;
+ Vector3 closestPoint{};
+};
+
+inline ChestContactSample MeasureChestContact(const Probe& probe,Vector3 anchor,bool engaged){
+ ChestContactSample out{};
+ auto axis=Subtract(probe.tip,probe.base);
+ const float len=Length(axis);
+ if(!Finite(anchor)||!std::isfinite(len)||len<.015f||!Normalize(axis))return out;
+ const auto offset=Subtract(anchor,probe.base);
+ const float along=std::clamp(Dot(offset,axis),0.f,len);
+ const auto closest=Add(probe.base,Scale(axis,along));
+ const float radial=Length(Subtract(anchor,closest));
+ out.radialDistance=radial;
+ out.along=along;
+ out.length=len;
+ out.closestPoint=closest;
+ const float threshold=engaged?.095f:.072f;
+ out.active=std::isfinite(radial)&&radial<=threshold&&along>=.004f;
+ // Smoothly ramp squeeze/friction engagement as the shaft enters the cleavage zone (0..1).
+ out.engagement=std::clamp(1.f-(radial-.022f)/.105f,0.f,1.f);
+ if(along<.004f)out.engagement*=std::clamp(along/.004f,0.f,1.f);
+ return out;
 }
 
 inline PoseMath::Quaternion AimRotation(Vector3 original,Vector3 aim){

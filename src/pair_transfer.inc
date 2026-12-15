@@ -11,11 +11,20 @@ std::set<std::string> PairedClipIds(const PairedAnimations::Library& library){
  return ids;
 }
 std::wstring ClipPart(const std::string& id){return L"/clips/"+std::wstring(id.begin(),id.end())+L".json";}
-void ExportPairArchive(const std::filesystem::path& path){
+void ExportPairArchive(const std::filesystem::path& path,const std::vector<std::string>* selectedIds=nullptr){
  if(pairedAnimations.pairs.empty())throw std::runtime_error("尚未建立配對動畫");
+ PairedAnimations::Library subset;
+ subset.next=pairedAnimations.next;
+ if(selectedIds){
+  std::set<std::string> wanted(selectedIds->begin(),selectedIds->end());
+  for(const auto& pair:pairedAnimations.pairs)if(wanted.contains(pair.id))subset.pairs.push_back(pair);
+  if(subset.pairs.empty())throw std::runtime_error("請先勾選要匯出的配對動畫");
+ }else{
+  subset.pairs=pairedAnimations.pairs;
+ }
  PairZip::Package package;
- package.Add(L"/pairs.json",pairedAnimations.Encode().dump());
- for(const auto& id:PairedClipIds(pairedAnimations)){
+ package.Add(L"/pairs.json",subset.Encode().dump());
+ for(const auto& id:PairedClipIds(subset)){
   auto source=PanelSettingsPath().parent_path()/"Animations"/(id+".json");
   if(!animationLibrary.contains(id)||!std::filesystem::is_regular_file(source))throw std::runtime_error("配對動畫缺少來源："+id);
   std::ifstream file(source,std::ios::binary);auto data=Presets::Json::parse(file);

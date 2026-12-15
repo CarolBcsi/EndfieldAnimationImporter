@@ -1,3 +1,79 @@
+## 4.15.1（2026-12-15）
+
+- 新增**胸部與手部黏貼點微調滑條**（位於「吸附設定 → 胸部吸附」底下，修改 `src/breast_physics.h`、`src/breast_physics_runtime.inc`、`src/group_playback.inc`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`src/breast_physics_tests.cpp`、`src/panel_layout_tests.cpp`、`module.json`）：
+  - **手掌取點（腕→指 %）**（`0`～`150%`，預設 `85%`，步進 `1%`）：沿實際手掌骨架軸線連續調整接觸基準點（`0%` 手腕根部 → `50~85%` 掌心 → `100%` 指根關節 → `150%` 手指中段）。
+  - **手胸黏貼 內外 X／上下 Y／前後 Z（cm）**（`-8.0`～`+8.0 cm`，預設 `0.0`，步進 `0.1 cm`）：即時微調胸部貼附於手掌的相對偏移（`X` 自動左右胸鏡像對稱），皆附 `− / +` 微調鈕與點擊數字直輸；設定同步持久化於 `breast_physics`（`hand_palm_pos`、`hand_offset_cm`）、支援群P分身並可由「還原吸附預設」一鍵歸零。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/` 與 `docs/updateInfo.md` 至 `4.15.1`。
+- 通過 `4.15.1` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`breast_physics_tests`、`panel_layout_tests`、`language_tests`、`runtime_simulation_tests`）、4 項 C++ 回歸測試（含手胸黏貼點左右鏡像 X 與 Y/Z 偏移測試、滑條步進按鈕測試）、4 項 Node UI／翻譯測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.15.0 回退檔位於 `artifacts/rollback/4.15.0`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.15.0（2026-12-15）
+
+- 強化**手部抓胸／托胸物理並拆分為雙獨立開關**、新增**乳口交共存**，並修復**被動乳交（男管主動抽插）軸向速度盲點與頂底撞擊回彈**（`src/breast_physics.h`、`src/breast_physics_runtime.inc`、`src/breast_physics_hooks.inc`、`src/mouth_contact_runtime.inc`、`src/group_playback.inc`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/breast_physics_tests.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`module.json`）：
+  - **「胸部吸附」底下拆為兩個獨立開關**：「胸部吸附女主手」（`hand_touch_partner`）與「胸部吸附男主手」（`hand_touch_controlled`），支援單獨開啟或同時並用（相容自動遷移舊版 `hand_touch` 設定與群P分身）。
+  - **強化手部抓握與揉捏物理（`HandCupSpring`＋`ReadPalmSample`）**：新增讀取中指遠節（`Finger22`）估算手指彎曲握緊程度（`gripCurl`）與手掌進逼方向（正面抓握 vs 背面／側面托握）；手指收攏握緊時會增強貼附與內擠肉感，正面抓握略往胸壁壓縮貼合、背面／側面托握則往乳溝集中並上托。
+  - **乳口交共存**：選用「嘴部吸附」時同步自動偵測陰莖中段是否經過互動角色乳溝，若經過即自動觸發雙乳夾緊＋抽插摩擦彈動（不干擾原本嘴部張嘴、唇包覆與口交水聲；一般未經乳溝的口交不會誤觸）。
+  - **修復被動乳交軸向抽插速度與頂底撞擊彈跳（`PaizuriSpring`＋`mouth_contact_runtime.inc`）**：改以陰莖本體固定參考點（`Lerp(base, tip, 0.55)`）取代原本會被乳溝釘住的 `closestPoint` 計算相對速度，確保女角靜止、僅男管前後抽插時完整驅動上下推擠與摩擦水聲；並新增陰莖根部／恥骨逼近下胸高速減速時的頂底撞擊脈衝與左右細微自然相位差回彈。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/` 與 `docs/updateInfo.md` 至 `4.15.0`。
+- 通過 `4.15.0` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`breast_physics_tests`、`panel_layout_tests`、`language_tests`、`runtime_simulation_tests`）、4 項 C++ 回歸測試（含被動乳交軸向推擠、頂底撞擊脈衝左右相位差、正面抓握壓縮 vs 背面托舉與雙手交替帶動測試）、4 項 Node UI／翻譯測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.14.3 回退檔位於 `artifacts/rollback/4.14.3`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.14.3（2026-12-15）
+
+- 修正**「手部觸胸物理連動」**掌心定位偏向手腕根部且缺少穩定托捧貼附的問題（`src/breast_physics.h`、`src/breast_physics_runtime.inc`、`src/breast_physics_tests.cpp`、`src/diagnostic.cpp`、`module.json`）：
+  - **重算真實手掌托胸中心（`ReadPalmWorldPos`）**：由原本單以手腕往中指根 `0.45`（偏向掌根／手腕）改為同時讀取食指／中指／小指指根（`Finger1`/`Finger2`/`Finger4`）掌指中心 `0.78` 處再朝中指第二節（`Finger21`）微調 `0.22`，讓接觸點真正落在包覆胸部的**手掌中間**而非手腕根部（互動角色與主控雙手同步套用）。
+  - **改以胸部前緣罩杯中心判定距離並加入持續貼附托捧（`HandCupSpring`）**：綁定胸部前端子骨（如 `L/R_breast_02_jnt`，無子骨時沿胸腔前向 `+7.5 cm` 推算），修正先前以貼胸壁的胸骨根部（`breast_01_jnt`）計算距離導致手腕反而比掌心更近的問題；同時新增 `cupToPalm` 持續貼附分量（含外側托夾向內集中、上下高低與前推自然貼入掌心、搭配快節奏交替搓動彈性跟隨），讓胸部能穩定貼靠在手掌中間上下帶動而不會過半秒彈回手腕旁。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json` 與 `docs/updateInfo.md` 至 `4.14.3`。
+- 通過 `4.14.3` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`breast_physics_tests`、`runtime_simulation_tests`）、2 項 C++ 回歸測試（含手掌穩定前托 >1 秒持續貼附、外側內擠、左右手一上一下交替帶動與關閉回彈測試）與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.14.2 回退檔位於 `artifacts/rollback/4.14.2`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.14.2（2026-12-15）
+
+- 新增**已配對動畫勾選匯出**功能，並修復**本機部署漏更新 `native/windows-x64/EAI.AnimationImport.exe`** 導致新匯入動畫仍沿用舊版旋轉的問題（`src/pair_transfer.inc`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`src/panel_layout_tests.cpp`、`src/runtime_simulation_tests.cpp`、`module.json`）：
+  - **已配對動畫勾選匯出**：於遊戲內面板與網頁 UI 的「已配對動畫」列表中，在每項動畫左側加入核取方塊（`☑` / `☐`），搭配「全選匯出／取消全選」與「匯出已選配對動畫 (N/M)」按鈕；匯出 ZIP 時僅打包勾選的配對設定與其所引用的動畫片段（未勾選的動畫與片段不會收進 ZIP），若未勾選任何項目則阻擋匯出並提示。點擊名稱、重新命名、刪除之操作維持不變。
+  - **補齊 `native/windows-x64/EAI.AnimationImport.exe` 部署**：查核本機 14:08 匯入之 `Armchair Paizuri`（`chr_0031_mifu` / `chr_0002_endminm`）JSON 確認 4.13.1 部署時僅更新了根目錄 `EAI.AnimationImport.exe`、漏掉遊戲執行期實際呼叫的 `native/windows-x64/EAI.AnimationImport.exe`，導致輸出仍缺少 `partner_yaw: 0` 且 Z-up 仰躺修正未套用。已實測新版 `EAI.AnimationImport.exe` 套用實際遊戲骨架參考 `chr_0031_mifu` 與 `chr_0002_endminm` 均正確直立對向並帶 `partner_yaw: 0`，本次已同步重編並部署至 `native/windows-x64/EAI.AnimationImport.exe` 與根目錄。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`EAI.AnimationImport.exe`（`native/windows-x64/` 與根目錄）、`module.json`、`ui/` 與 `docs/updateInfo.md` 至 `4.14.2`。
+- 通過 `4.14.2` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`EAI.AnimationImport.exe`、`panel_layout_tests`、`runtime_simulation_tests`、`language_tests`）、3 項 C++ 回歸測試（含僅匯出勾選配對與片段、空勾選拒絕與四欄清單點擊測試）、4 項 Node UI／翻譯測試，以及新版 `EAI.AnimationImport.exe` 針對實機 `chr_0031_mifu`／`chr_0002_endminm` 參考骨架匯出驗證與部署檔案 SHA-256 核對；暫存建置目錄已移至 `artifacts/trash/`（尚未於遊戲實機驗證）。
+- 4.14.1 回退檔位於 `artifacts/rollback/4.14.1`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.14.1（2026-12-15）
+
+- 新增**播放中右上角「互動角色」選單已保存參數星號標記（`*`）**（`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/runtime_simulation_tests.cpp`、`module.json`）：
+  - 當動畫正在播放時，開啟面板右上角「互動角色」下拉選單，系統會依據當前播放中的配對動畫與當前主控角色查詢已保存的角色參數組合，凡已保存過參數的互動角色名稱後方皆會附加 `*` 號（未播放動畫時不顯示星號，避免與靜態瀏覽混淆）。
+  - 補上 `PanelRead()` 遍歷 `animationOrder` 時對 `animationLibrary` 的安全鍵值檢查，避免非同步或測試清理順序下發生 `out_of_range`。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json` 與 `docs/updateInfo.md` 至 `4.14.1`。
+- 通過 `4.14.1` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`panel_layout_tests`、`runtime_simulation_tests`）、2 項 C++ 回歸測試（含播放中僅已保存參數角色標記 `*`、停止播放後清除星號之模擬測試）與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.14.0 回退檔位於 `artifacts/rollback/4.14.0`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.14.0（2026-12-15）
+
+- 新增獨立開關**「手部觸胸物理連動」**（置於「吸附設定 → 胸部吸附」底下，修改 `src/breast_physics.h`、`src/breast_physics_runtime.inc`、`src/breast_physics_hooks.inc`、`src/group_playback.inc`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/breast_physics_tests.cpp`、`src/language_catalog.h`、`ui/index.html`、`ui/translations.tsv`、`ui/language-catalog.js`、`module.json`）：
+  - **左右獨立的手掌托胸／交替搓胸物理（`BreastPhysics::HandCupSpring`）**：在胸腔局部座標系獨立追蹤互動角色（與主控）雙手掌心位置與速度，當左右手進入對應側胸部範圍並以一上一下交替托舉、下壓或外側夾緊搓動時，各自獨立驅動左／右胸骨的位移與旋轉（上提上翹、下壓下沉、往乳溝內擠與柔軟回彈），解決匯入 VMD 動畫缺少胸骨關鍵幀導致手部與胸部脫節的問題。
+  - **完全獨立於「胸部晃動」主開關**：開關位於遊戲內面板與網頁 UI 的「吸附設定 → 胸部吸附」底下（三語：`手部觸胸物理連動` / `Hand-to-Breast Physics` / `手による胸物理連動`），即使未開啟「胸部晃動」主開關亦可單獨運作並支援群P分身；若同時開啟「胸部晃動」與「胸部吸附」則自然疊加，關閉或手部離開時平滑回彈復位，設定持久化於 `breast_physics.hand_touch`。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/index.html` 與語系檔至 `4.14.0`。
+- 通過 `4.14.0` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`breast_physics_tests`、`language_tests`、`panel_layout_tests`、`runtime_simulation_tests`）、4 項 C++ 回歸測試（含 `HandCupSpring` 外側內擠、左右手交替一上一下反相帶動與關閉回彈測試）、4 項 Node UI／翻譯測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.13.1 回退檔位於 `artifacts/rollback/4.13.1`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.13.1（2026-12-15）
+
+- 修復動畫匯入與播放時的**兩項旋轉偏移問題**（`src/native_animation_import.cpp`、`tools/retarget_fbx.py`、`src/imported_animation.h`、`src/diagnostic.cpp`、`src/group_playback.inc`、`src/runtime_simulation_tests.cpp`、`tests/native_animation_import_tests.py`、`module.json`），座標位移與既有配對存檔維持原樣不變：
+  - **修復部分角色（`_postmodel` 預製體）匯入後整個人仰躺 +90° X 旋轉 Bug**：於原生匯入器 `EAI.AnimationImport.exe` 與 Blender 腳本 `tools/retarget_fbx.py` 讀取 `mesh_bindposes` 還原標準站姿時，自動偵測 Z-up 仰躺狀態（例如 `SkinnedMeshRenderer` 為單位旋轉但 `Mesh.bindposes` 為 Z-up 的弭弗、萊萬汀、庄方宜、祀等角色），自動補上 `-90° X` 轉正回 Y-up 站姿，同時套用於間接輔助骨架重建（`_bend_jnt`／`_SP_twist_0`）。
+  - **修復新匯入動畫互動角色 Y 軸強制反轉 180° 問題**：於動畫格式新增選用欄位 `partner_yaw`（未填寫時預設 `180°`，完全相容所有舊動畫與既有配對存檔），新匯入的 VMD／FBX 動畫自動標記 `partner_yaw: 0`，單人互動與群P播放時互動角色不再額外強制轉 180°，並於片段裁切（`ImportedAnimation::Slice`）完整保留該欄位。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`EAI.AnimationImport.exe`、`tools/retarget_fbx.py` 與 `module.json` 至 `4.13.1`。
+- 通過 `4.13.1` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`EAI.AnimationImport.exe`、`validate_animation`、`runtime_simulation_tests`、`pose_math_tests`、`panel_layout_tests`）、3 項 C++ 回歸測試（含 `partner_yaw: 0` 解析／裁切保留／越界拒絕／錨點朝向測試）、實檔驗證 `Armchair Paizuri - Izumi.vmd` 於 Y-up 與 Z-up `_postmodel` 參考骨架間匯出完全一致且通過 `validate_animation`，以及部署檔案 SHA-256 核對；暫存建置目錄已移至 `artifacts/trash/`（尚未於遊戲實機驗證）。
+- 4.13.0 回退檔位於 `artifacts/rollback/4.13.0`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.13.0（2026-12-15）
+
+- 新增第一階段**乳交支援：「胸部吸附」＋雙乳夾緊／摩擦彈力物理＋快感／高潮／音效／體外射精連動**（`src/mouth_contact.h`、`src/mouth_contact_runtime.inc`、`src/breast_physics.h`、`src/breast_physics_runtime.inc`、`src/breast_physics_hooks.inc`、`src/preset_settings.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/breast_physics_tests.cpp`、`src/runtime_simulation_tests.cpp`、`src/language_catalog.h`、`ui/index.html`、`ui/translations.tsv`、`ui/language-catalog.js`、`module.json`）：
+  - **新增「胸部吸附」目標與乳溝定位點**：於 `MouthContact::Attachment` 新增 `Chest`（`chest`），在遊戲內面板與網頁 UI「吸附設定」新增「胸部吸附」開關與 `偏移 X/Y/Z（cm）`（含 3D 定位點標記預覽）；自動依角色左右胸骨（無胸骨模型自動回退至鎖骨＋上胸椎）與胸腔朝向計算乳溝中心與座標軸，並平滑對準男管理員陰莖軸線穿過乳溝通道。
+  - **向下相容舊版存檔**：`Presets::Attachments::Read` 同時相容既有 4 組與新版 5 組 `offsets_cm`，既有配對動畫與快捷鍵插槽載入不受影響。
+  - **雙乳夾緊＋摩擦彈力物理（`BreastPhysics::PaizuriSpring`）**：追蹤陰莖軸段在乳溝間的接近度與相對滑動速度，自動將左右胸骨往內側集中包夾、於快速抽插時隨方向上下摩擦帶動與微幅撐開並透過阻尼彈簧自然回彈；就算未另外開啟「胸部晃動」，啟用「胸部吸附」亦會自動啟動乳交物理並在離開後平滑回彈復位（若同時開啟「胸部晃動」則自然疊加）。
+  - **快感／高潮／音效／體外射精完整連動**：乳溝互動接觸期間自動累積快感進度並連動自動高潮三階段表情、嬌喘／高潮人聲、依滑動速度觸發濕滑摩擦水聲，以及高潮結束時的射精音效與體外拋物線精液噴射。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/index.html` 與語系檔至 `4.13.0`。
+- 通過 `4.13.0` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`breast_physics_tests`、`language_tests`、`panel_layout_tests`、`runtime_simulation_tests`）、4 項 C++ 單元測試（含 `PaizuriSpring` 雙乳內夾／摩擦上拉／放開回彈測試、`ChestAnchor`／`MeasureChestContact` 與 4/5 列 `Attachments::Read` 相容性測試）、4 項 Node UI／翻譯測試與部署檔案 SHA-256 核對；暫存建置目錄已移至 `artifacts/trash/`（尚未於遊戲實機驗證）。
+- 4.12.0 回退檔位於 `artifacts/rollback/4.12.0`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
 ## 4.12.0（2026-12-14）
 
 - 修復 MMD 3D 骨架預覽缺少前臂節點的問題，並升級為可於自由相機直接點擊骨架跳轉的**「開啟骨架調整模式」**（`src/bone_gizmo.h`、`src/bone_gizmo_runtime.inc`、`src/bone_gizmo_tests.cpp`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/language_catalog.h`、`ui/translations.tsv`、`ui/language-catalog.js`、`module.json`）：

@@ -23,5 +23,17 @@ int main() {
  if(last.action!=Action::AttachmentTuning||last.index!=2||std::abs(last.value-.2f)>.0001f)return 9;
  rows[0].value=-5;StepTune(0,-1);if(last.value!=-5)return 10;
  rows[0].action=Action::ExternalValue;rows[0].step=1;StepTune(0,1);if(last.value!=-4)return 11;
+ snapshot.pairedIds={"pair_1","pair_2"};snapshot.pairedNames={"Pair A","Pair B"};
+ SyncPairExportSelection();
+ if(SelectedPairExportCsv()!="pair_1,pair_2")return 12;
+ pairExportSelected.erase("pair_1");
+ if(SelectedPairExportCsv()!="pair_2")return 13;
+ auto pb=PairListBounds();
+ if(PairListColumn(pb[0]+4)!=0||PairListColumn(pb[1]+4)!=1||PairListColumn(pb[2]+4)!=2||PairListColumn(pb[3]+4)!=3)return 14;
+ Row palmRow;palmRow.action=Action::HandBreastTuning;palmRow.index=0;palmRow.slider=true;palmRow.low=0;palmRow.high=150;palmRow.step=1.f;palmRow.value=85.f;
+ Row offRow;offRow.action=Action::HandBreastTuning;offRow.index=1;offRow.slider=true;offRow.low=-8;offRow.high=8;offRow.step=.1f;offRow.value=0.f;
+ rows={palmRow,offRow};
+ StepTune(0,1);if(last.action!=Action::SaveSound||std::abs(rows[0].value-86.f)>.001f)return 15;
+ StepTune(1,-1);if(std::abs(rows[1].value+0.1f)>.001f)return 16;
  std::cout << "Eight tabs and fine-step buttons passed.\n";
 }
