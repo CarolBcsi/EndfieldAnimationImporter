@@ -33,8 +33,16 @@ UINT SafePopupMenu(HMENU menu,UINT flags,int x,int y,HWND window,LPTPMPARAMS par
  return res;
 }
 #define TrackPopupMenuEx SafePopupMenu
-HWND owner=nullptr;HINSTANCE instance=nullptr;HFONT font=nullptr,titleFont=nullptr,noteFont=nullptr;bool expanded=false;int page=1,animationDrag=-1,dropAnimation=-1;int selected=0,scroll=0,height=48,width=430,dragField=-1;int hover=-1,hoverX=-1,hoverY=-1;bool dragging=false;POINT dragFrom{};bool headerMoved=false;int pressed=-1;int offsetX=18,offsetY=70;
-HWND attachmentMarkerWindow=nullptr,expressionGaugeWindow=nullptr,liquidOverlayWindow=nullptr,boneGizmoWindow=nullptr;
+HWND owner=nullptr;HINSTANCE instance=nullptr;HFONT font=nullptr,titleFont=nullptr,noteFont=nullptr;bool expanded=false;int page=1,animationDrag=-1,dropAnimation=-1;int selected=0,scroll=0,height=48,width=430,dragField=-1;bool scrollDragging=false,scrollbarHover=false;int scrollDragStartY=0,scrollDragStartScroll=0;int hover=-1,hoverX=-1,hoverY=-1;bool dragging=false;POINT dragFrom{};bool headerMoved=false;int pressed=-1;int offsetX=18,offsetY=70;
+HWND attachmentMarkerWindow=nullptr,expressionGaugeWindow=nullptr,liquidOverlayWindow=nullptr,boneGizmoWindow=nullptr,footPlaneWindow=nullptr;
+std::mutex footPlaneMutex;
+MouthContact::FootPlanePreview footPlanePending{};
+std::atomic_bool footPlaneDirty{false};
+std::atomic_bool footPlaneHasData{false};
+HDC footPlaneMemDc=nullptr;HBITMAP footPlaneDib=nullptr;uint32_t* footPlanePixels=nullptr;
+int footPlaneDibW=0,footPlaneDibH=0;
+bool footPlaneTimerOn=false;
+constexpr wchar_t footPlaneClass[]=L"Endfield.Interaction.FootPlanePreview";
 std::mutex liquidOverlayMutex;
 std::vector<EjaculationLiquid::ProjectedStrand> liquidStrandsPending;
 std::vector<EjaculationLiquid::ProjectedDrop> liquidDropsPending;
@@ -55,14 +63,20 @@ int boneFocusFieldShared=-1;
 bool boneGizmoEnabled=false;
 std::string lastFocusedBoneKey;
 int lastFocusedBoneField=-1;
+int boneGizmoAxis=0,boneGizmoMode=0;
 BoneGizmo::PreviewFrame boneGizmoLastFrame{};
 std::string boneGizmoHoverKey;
 std::atomic_bool boneGizmoHoverActive{false};
+BoneGizmo::GizmoDrag boneGizmoDrag;
+float boneGizmoDragLastApplied=0.f;
 struct PendingBoneJump {bool active=false;int actor=0;std::string key,group,name;int ticksRemaining=0;} pendingBoneJump;
 HDC boneGizmoMemDc=nullptr;HBITMAP boneGizmoDib=nullptr;uint32_t* boneGizmoPixels=nullptr;
 int boneGizmoDibW=0,boneGizmoDibH=0;
 bool boneGizmoTimerOn=false;
 constexpr wchar_t boneGizmoClass[]=L"Endfield.Interaction.BoneGizmo";
+bool BoneGizmoValueFor(const std::string& key,int field,float& value);
+std::wstring FormatBoneGizmoValue(int field,float value);
+std::wstring BoneGizmoModeLabel(int mode);
 bool ownerWasEnabled=false,previousNum0=true,fileDialogOpen=false;RECT savedClip{};int cursorIncrements=0;std::wstring modalError;
 std::set<std::string> pairExportSelected,pairExportKnown;
 std::mutex pairPickerMutex;std::string pendingWebPairExportIds;bool pendingWebPairExportFiltered=false;
@@ -138,9 +152,9 @@ void Info(std::wstring text){Notice(text);rows.back().noteStyle=false;rows.back(
 std::wstring Seconds(float value){wchar_t text[40]{};swprintf_s(text,L"%.1f",value);return text;}
 std::wstring AnimationName(const std::string& key){for(size_t i=0;i<snapshot.animations.size();++i)if(snapshot.animations[i]==key)return Wide(snapshot.animationNames[i]);if(key=="none")return T(L"無");if(key=="handshake")return T(L"內建握手");if(key=="standing")return T(L"站立");if(key=="lookat")return T(L"對視");if(key.starts_with("clip:"))return T(L"動畫缺失");return T(L"未選擇動畫");}
 void ChooseManagerPreset(HWND window,int y){const std::vector<std::pair<std::string,std::wstring>> choices{{"none",T(L"無")},{"standing",T(L"站立")},{"front_waist",T(L"正面摟腰")},{"back_waist",T(L"背面摟腰")},{"head_pat",T(L"雙手摸頭")}};auto menu=CreatePopupMenu();if(!menu)return;for(size_t i=0;i<choices.size();++i)AppendMenuW(menu,MF_STRING|(choices[i].first==snapshot.fbxAction?MF_CHECKED:0),i+1,choices[i].second.c_str());POINT point{16,y+32};ClientToScreen(window,&point);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=choices.size()&&execute)execute({Action::FbxAction,0,0,choices[chosen-1].first});}
-void ChooseExpressionOption(HWND window,int y,Action action,int current,const std::vector<const wchar_t*>& options){
+void ChooseExpressionOption(HWND window,int y,Action action,int current,const std::vector<const wchar_t*>& options,int menuX=16){
  if(vrPanelOpen.load()&&!options.empty()){if(execute)execute({action,(current+1)%int(options.size())});return;}
- auto menu=CreatePopupMenu();if(!menu)return;for(size_t i=0;i<options.size();++i)AppendMenuW(menu,MF_STRING|(int(i)==current?MF_CHECKED:0),i+1,T(options[i]));POINT point{16,y+32};ClientToScreen(window,&point);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=options.size()&&execute)execute({action,int(chosen-1)});
+ auto menu=CreatePopupMenu();if(!menu)return;for(size_t i=0;i<options.size();++i)AppendMenuW(menu,MF_STRING|(int(i)==current?MF_CHECKED:0),i+1,T(options[i]));POINT point{menuX,y+32};ClientToScreen(window,&point);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=options.size()&&execute)execute({action,int(chosen-1)});
 }
 void BuildCalibration(bool main){
  auto action=[&](Action a){return ActorAction(a,main);};
@@ -153,6 +167,8 @@ void BuildCalibration(bool main){
  Pair(T(L"播放動畫"),action(Action::Preview),T(L"停止動畫"),action(Action::Stop));
  if(duration>0){Add(T(L"繼續／暫停播放時間軸"),action(paused?Action::TimelinePlay:Action::Pause));Row timeline;timeline.label=L"";timeline.action=action(Action::Seek);timeline.slider=true;timeline.value=time;rows.push_back(timeline);
  Pair(T(L"前一格"),action(Action::Step),T(L"後一格"),action(Action::Step),-1,1);
+ Pair(T(L"增加高潮點位"),action(Action::ClimaxCueAdd),T(L"刪除高潮點位"),action(Action::ClimaxCueRemove));
+ rows.back().rightDisabled=(main?snapshot.mainClimaxTimes.empty():snapshot.partnerClimaxTimes.empty());
  if(Group(main?"mainTrim":"partnerTrim",T(L"動畫裁剪"))){Pair(T(L"標記起點：")+Seconds(start),action(Action::MarkIn),T(L"標記終點：")+Seconds(end),action(Action::MarkOut));
  Info(T(L"區間長度：")+Seconds(end-start)+T(L" 秒"));Pair(rangeLoop?T(L"☑ 區間循環"):T(L"☐ 區間循環"),action(Action::RangeLoop),T(L"重設區間"),action(Action::RangeReset));
  if(playing)Pair(T(L"保存動畫"),action(Action::SliceSave),T(L"另存動畫片段"),action(Action::ExportAnimation));}}
@@ -160,20 +176,22 @@ void BuildCalibration(bool main){
 }
 void BuildAttachments(){
  if(!Group("attachmentSettings",T(L"吸附設定")))return;
- constexpr std::array labels{L"嘴部吸附",L"小穴吸附",L"左手吸附",L"右手吸附",L"胸部吸附"};
+ constexpr std::array labels{L"嘴部吸附",L"小穴吸附",L"左手吸附",L"右手吸附",L"胸部吸附",L"足部吸附",L"腋部吸附"};
  constexpr std::array axisLabels{L"偏移 X（cm）",L"偏移 Y（cm）",L"偏移 Z（cm）"};
+ constexpr std::array singleFootAxisLabels{L"單腳偏移 X（cm）",L"單腳偏移 Y（cm）",L"單腳偏移 Z（cm）"};
+ constexpr std::array doubleFootAxisLabels{L"雙腳夾偏移 X（cm）",L"雙腳夾偏移 Y（cm）",L"雙腳夾偏移 Z（cm）"};
  for(size_t i=0;i<labels.size();++i){
   const auto target=static_cast<int>(i+1);
   Add((snapshot.attachmentTarget==target?L"☑ ":L"☐ ")+std::wstring(T(labels[i])),Action::AttachmentToggle,target);
   for(int axis=0;axis<3;++axis){
    Row offset;
-   offset.label=T(axisLabels[axis]);
+   offset.label=T(i==5?singleFootAxisLabels[axis]:axisLabels[axis]);
    offset.action=Action::AttachmentTuning;
    offset.index=int(i)*3+axis;
    offset.slider=true;
    offset.depth=1;
    offset.value=snapshot.attachmentOffsets[i][axis];
-   offset.high=MouthContact::AttachmentOffsetLimits[axis];
+   offset.high=MouthContact::AttachmentOffsetLimit(i,axis);
    offset.low=-offset.high;
    offset.step=.1f;
    rows.push_back(offset);
@@ -203,6 +221,51 @@ void BuildAttachments(){
     rows.push_back(row);
    }
   }
+  if(i==5){
+   const wchar_t* modeName=snapshot.footMode==1?L"單腳踩貼面":snapshot.footMode==2?L"雙腳夾道":L"自動";
+   Add(std::wstring(T(L"足交模式："))+T(modeName)+L" ▼",Action::FootMode,(snapshot.footMode+1)%3);
+   rows.back().depth=1;
+   for(int axis=0;axis<3;++axis){
+    Row dblRow;
+    dblRow.label=T(doubleFootAxisLabels[axis]);
+    dblRow.action=Action::FootDoubleOffset;
+    dblRow.index=axis;
+    dblRow.slider=true;
+    dblRow.depth=1;
+    dblRow.value=snapshot.footDoubleOffsetCm[axis];
+    dblRow.high=MouthContact::FootAttachmentOffsetLimits[axis];
+    dblRow.low=-dblRow.high;
+    dblRow.step=.1f;
+    rows.push_back(dblRow);
+   }
+   Row clearRow;
+   clearRow.label=T(L"腳底防穿模間距（cm）");
+   clearRow.action=Action::FootClearance;
+   clearRow.index=0;
+   clearRow.slider=true;
+   clearRow.depth=1;
+   clearRow.value=snapshot.footClearanceCm;
+   clearRow.low=MouthContact::FootClearanceMinCm;
+   clearRow.high=MouthContact::FootClearanceMaxCm;
+   clearRow.step=.1f;
+   rows.push_back(clearRow);
+   constexpr std::array footRotLabels{L"足面俯仰（跟↔尖 °）",L"足面側傾（內↔外 °）",L"足面偏航（左右 °）"};
+   for(int axis=0;axis<3;++axis){
+    Row rotRow;
+    rotRow.label=T(footRotLabels[axis]);
+    rotRow.action=Action::FootRotation;
+    rotRow.index=axis;
+    rotRow.slider=true;
+    rotRow.depth=1;
+    rotRow.value=snapshot.footRotDeg[axis];
+    rotRow.low=-180.f;
+    rotRow.high=180.f;
+    rotRow.step=1.f;
+    rows.push_back(rotRow);
+   }
+   Add((snapshot.footPreviewPinned?L"☑ ":L"☐ ")+std::wstring(T(L"顯示足交防穿模面預覽")),Action::FootPreviewToggle);
+   rows.back().depth=1;
+  }
  }
  Add(T(L"還原吸附預設"),Action::AttachmentReset);rows.back().depth=1;
  if(!snapshot.mouthContactStatus.empty())Notice(EaiLanguage::Translate(Wide(snapshot.mouthContactStatus)));
@@ -221,7 +284,30 @@ void Build(){rows.clear();if(!expanded)return;Add(L"",Action::ActorBar);Add(T(L"
  if(!snapshot.exportPath.empty()){Notice(T(L"設定匯出路徑："));auto path=Wide(snapshot.exportPath);for(size_t offset=0;offset<path.size();offset+=60)Notice(path.substr(offset,60));}
  }
  if(Section("sectionBones",T(L"骨架設定"))){
-Pair(T(L"更新全部骨架（實際節點）"),Action::BoneScan,boneGizmoEnabled?T(L"☑ 開啟骨架調整模式"):T(L"☐ 開啟骨架調整模式"),Action::BoneGizmoToggle);if(Group("fullSkeleton",T(L"全部骨架參數"),T(L"位移 XYZ、旋轉 XYZ、縮放 XYZ"))){if(snapshot.bones.empty())Notice(T(L"請先更新全部骨架，再回遊戲等待"));for(int actor:{1,0}){if(!Group("fullActor"+std::to_string(actor),actor==0?T(L"主控骨架"):T(L"互動角色"),T(L"所有實際骨架"),1))continue;Add(T(L"還原骨架預設"),Action::Reset,actor);rows.back().depth=2;std::vector<std::string> categories;for(auto& bone:snapshot.bones)if(bone.actor==actor&&std::find(categories.begin(),categories.end(),bone.group)==categories.end())categories.push_back(bone.group);for(auto& category:categories){if(!Group("fullCategory"+std::to_string(actor)+category,EaiLanguage::Translate(Wide(category)),T(L"展開查看骨架"),2))continue;for(auto& bone:snapshot.bones){if(bone.actor!=actor||bone.group!=category)continue;if(!Group("fullNode"+bone.key,bone.name=="@root"?T(L"整個人物（模型根節點）"):Wide(bone.name),T(L"9 個參數"),3))continue;for(int field=0;field<9;++field){if(field>=6&&!snapshot.scaleAvailable){if(field==6)Notice(T(L"縮放 API 不可用"),4);continue;}Row row;row.slider=true;row.action=Action::BoneValue;row.index=field;row.value=bone.values[field];row.boneKey=bone.key;row.depth=4;row.label=std::wstring(field<3?T(L"位移 "):field<6?T(L"旋轉 "):T(L"縮放 "))+L"XYZ"[field%3];rows.push_back(row);}}}}Add(T(L"全部還原預設"),Action::Reset,-2);rows.back().depth=1;}
+Pair(T(L"更新全部骨架（實際節點）"),Action::BoneScan,boneGizmoEnabled?T(L"☑ 開啟骨架調整模式"):T(L"☐ 開啟骨架調整模式"),Action::BoneGizmoToggle);
+ if(boneGizmoEnabled){
+  std::wstring status=std::wstring(T(L"操控器："));
+  const int field=lastFocusedBoneField;
+  float value=0.f;
+  if(field>=0&&field<9){
+   const wchar_t* modeStr=field<3?T(L"位移 "):field<6?T(L"旋轉 "):T(L"縮放 ");
+   status+=modeStr;
+   status+=L"XYZ"[field%3];
+   if(BoneGizmoValueFor(lastFocusedBoneKey,field,value)){
+    status+=L" = ";
+    status+=FormatBoneGizmoValue(field,value);
+   }
+  }else{
+   status+=BoneGizmoModeLabel(boneGizmoMode);
+   status+=L" · ";
+   status+=T(L"軸 ");
+   status+=L"XYZ"[std::clamp(boneGizmoAxis,0,2)];
+  }
+  status+=L"  ";
+  status+=T(L"Tab／小鍵盤 + 循環（位移→旋轉→縮放）｜X/Y/Z 選軸");
+  Notice(status);
+ }
+ if(Group("fullSkeleton",T(L"全部骨架參數"),T(L"位移 XYZ、旋轉 XYZ、縮放 XYZ"))){if(snapshot.bones.empty())Notice(T(L"請先更新全部骨架，再回遊戲等待"));for(int actor:{1,0}){if(!Group("fullActor"+std::to_string(actor),actor==0?T(L"主控骨架"):T(L"互動角色"),T(L"所有實際骨架"),1))continue;Add(T(L"還原骨架預設"),Action::Reset,actor);rows.back().depth=2;std::vector<std::string> categories;for(auto& bone:snapshot.bones)if(bone.actor==actor&&std::find(categories.begin(),categories.end(),bone.group)==categories.end())categories.push_back(bone.group);for(auto& category:categories){if(!Group("fullCategory"+std::to_string(actor)+category,EaiLanguage::Translate(Wide(category)),T(L"展開查看骨架"),2))continue;for(auto& bone:snapshot.bones){if(bone.actor!=actor||bone.group!=category)continue;if(!Group("fullNode"+bone.key,bone.name=="@root"?T(L"整個人物（模型根節點）"):Wide(bone.name),T(L"9 個參數"),3))continue;for(int field=0;field<9;++field){if(field>=6&&!snapshot.scaleAvailable){if(field==6)Notice(T(L"縮放 API 不可用"),4);continue;}Row row;row.slider=true;row.action=Action::BoneValue;row.index=field;row.value=bone.values[field];row.boneKey=bone.key;row.depth=4;row.label=std::wstring(field<3?T(L"位移 "):field<6?T(L"旋轉 "):T(L"縮放 "))+L"XYZ"[field%3];rows.push_back(row);}}}}Add(T(L"全部還原預設"),Action::Reset,-2);rows.back().depth=1;}
  }
  BuildAttachments();
  if(Section("sectionPresets",T(L"互動預設"))){Add(snapshot.partnerAnimationReuse?T(L"☑ 啟用角色動畫互用"):T(L"☐ 啟用角色動畫互用"),Action::PartnerAnimationReuse);if(snapshot.partnerAnimationReuse)Warning(T(L"（與初始校準角色不同，因身高不同，一定會導致位置偏移，適合懶人）"));
@@ -442,8 +528,10 @@ Pair(T(L"更新全部骨架（實際節點）"),Action::BoneScan,boneGizmoEnable
  if(page==7){
   constexpr std::array climaxPresetNames{L"無（預設高潮）",L"羞憤忍耐",L"嬌羞愉悅",L"迷離沉淪"};
   constexpr std::array presetStageNames{L"階段 1（前段）",L"階段 2（中段）",L"階段 3（高潮）"};
+  constexpr std::array climaxTriggerNames{L"自動累積高潮",L"使用動畫點位高潮"};
   const auto& ex=snapshot.expression;
-  Add(std::wstring(snapshot.autoClimaxNoInsert?L"☑ ":L"☐ ")+T(L"免插入自動累積高潮"),Action::AutoClimaxNoInsert);
+  Pair(std::wstring(snapshot.autoClimaxNoInsert?L"☑ ":L"☐ ")+T(L"免插入自動累積高潮"),Action::AutoClimaxNoInsert,
+       std::wstring(T(climaxTriggerNames[std::clamp(snapshot.climaxTriggerMode,0,1)]))+L" ▼",Action::ClimaxTriggerMode);
   if(Section("exprAutoReset",T(L"高潮表情連動"))){
    Pair(ex.autoLink?T(L"☑ 表情高潮連動"):T(L"☐ 表情高潮連動"),Action::ExpressionAutoLink,T(L"重置全部表情"),Action::ExpressionReset);
    Add(std::wstring(T(L"預設高潮表情："))+T(climaxPresetNames[std::clamp(ex.climaxPreset,0,3)])+L" ▼",Action::ExpressionClimaxPreset);
@@ -564,7 +652,7 @@ int SliderStart(bool timeline,int depth){return timeline?8+depth*12+10:std::min(
 int SliderEnd(bool timeline){return width-(timeline?113:78);}
 bool HasFineSteps(const Row& row){
  return row.slider&&(row.action==Action::BoneValue||row.action==Action::Grip||
-  row.action==Action::ExternalValue||row.action==Action::ExternalMeshValue||row.action==Action::AttachmentTuning||row.action==Action::HandBreastTuning);
+  row.action==Action::ExternalValue||row.action==Action::ExternalMeshValue||row.action==Action::AttachmentTuning||row.action==Action::HandBreastTuning||row.action==Action::FootClearance||row.action==Action::FootRotation||row.action==Action::FootDoubleOffset);
 }
 constexpr int stepButtonRoom=30;
 int StepButtonAt(const Row& row,int x){
@@ -608,7 +696,41 @@ void PaintVrSidebar(HDC dc,int totalHeight){
   DrawTextW(dc,sub.c_str(),int(sub.size()),&subRect,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
  }
 }
-void Paint(HWND window){PAINTSTRUCT ps{};const bool vrMode=vrPanelOpen.load();const int sideW=vrMode?vrSidebarWidth:0;const int totalW=width+sideW;HDC dest=BeginPaint(window,&ps),dc=CreateCompatibleDC(dest);HBITMAP bitmap=CreateCompatibleBitmap(dest,totalW,height);auto old=SelectObject(dc,bitmap);SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);if(sideW>0){PaintVrSidebar(dc,height);SetViewportOrgEx(dc,sideW,0,nullptr);}Fill(dc,{0,0,width,height},RGB(22,28,39));Fill(dc,{0,0,width,44},RGB(45,63,86));Fill(dc,{6,6,96,38},RGB(54,96,143));Text(dc,EaiLanguage::language==EaiLanguage::Language::Japanese?L"日本語 ▾":EaiLanguage::language==EaiLanguage::Language::English?L"English ▾":L"中文 ▾",{12,0,96,44});Text(dc,T(L"EAI面板(Num0)"),{106,0,width-8,44});if(expanded){int clip=SaveDC(dc);IntersectClipRect(dc,0,48,width,height-66);for(int i=0;i<int(rows.size());++i){auto& r=rows[i];if(i==2)IntersectClipRect(dc,0,FixedRowsEnd,width,height-66);if(r.y+r.rowHeight<48||r.y>height-66)continue;Fill(dc,{8+r.depth*12,r.y,width-8,r.y+r.rowHeight-3},!r.group.empty()?RGB(45,62,83):i==hover&&!r.paired&&r.action!=Action::Page&&r.action!=Action::Prepare?RGB(60,77,102):RGB(33,42,58));SelectObject(dc,r.title?titleFont:r.noteStyle?noteFont:font);if(r.action==Action::ActorBar){PaintActorBar(dc,r.y,i==hover?ActorColumn(hoverX):-1);}else if(r.action==Action::PairSelect){PaintPairListRow(dc,r,i==hover?PairListColumn(hoverX):-1);}else if(r.title){Text(dc,r.label,{14,r.y,width-14,r.y+r.rowHeight-3},RGB(255,255,255));}else if(r.warning){SetTextColor(dc,RGB(245,120,120));RECT rect{14+r.depth*12,r.y,width-14,r.y+r.rowHeight-3};DrawTextW(dc,r.label.c_str(),int(r.label.size()),&rect,DT_LEFT|DT_WORDBREAK); }else if(r.paired){if(i==hover)Fill(dc,hoverX<width/2?RECT{8+r.depth*12,r.y,width/2,r.y+r.rowHeight-3}:RECT{width/2+3,r.y,width-8,r.y+r.rowHeight-3},RGB(60,77,102));Fill(dc,{width/2,r.y,width/2+3,r.y+r.rowHeight-3},RGB(22,28,39));Text(dc,r.label,{14+r.depth*12,r.y,width/2-8,r.y+r.rowHeight-3},(r.disabled||r.leftDisabled)?RGB(100,108,120):RGB(235,240,250));Text(dc,r.rightLabel,{width/2+14,r.y,width-14,r.y+r.rowHeight-3},(r.disabled||r.rightDisabled)?RGB(100,108,120):RGB(235,240,250));}else if(r.slider){bool external=r.action==Action::ExternalValue||r.action==Action::ExternalMeshValue||r.action==Action::AttachmentTuning||r.action==Action::HandBreastTuning||r.action==Action::PelvicTuning||r.action==Action::SoundVolume||r.action==Action::ClimaxThreshold||r.action==Action::ExpressionStudioTune||r.action==Action::VrWorldScale||r.action==Action::VrIpdScale||r.action==Action::VrMoveSpeed||r.action==Action::VrRenderScale||r.action==Action::VrSharpen;bool integerFmt=r.action==Action::PelvicTuning||r.action==Action::SoundVolume||(r.action==Action::HandBreastTuning&&r.index==0);bool twoDecFmt=(r.action==Action::BoneValue&&r.index>=6)||(external&&r.action!=Action::HandBreastTuning&&(r.action!=Action::ExpressionStudioTune||r.step<0.09f));bool timeline=r.action==Action::Seek||r.action==Action::MainSeek||r.action==Action::NativeFacialSeek;bool full=r.action==Action::BoneValue;float value=external?r.value:timeline?r.value:full?r.value:snapshot.grip[r.index];int field=full?r.index:r.index%21;float lo=full?(field<3?((r.boneKey=="0|@root"||r.boneKey=="1|@root")&&field!=1?-200.f:-100.f):field<6?-180.f:.1f):(field<3?-8.f:field<6?-60.f:-20.f),hi=full?(field<3?((r.boneKey=="0|@root"||r.boneKey=="1|@root")&&field!=1?200.f:100.f):field<6?180.f:3.f):(field<3?-8.f+16.f:field<6?60.f:100.f);if(external){lo=r.low;hi=r.high;}if(timeline){lo=0;hi=std::max(.2f,r.action==Action::MainSeek?snapshot.mainDuration:r.action==Action::NativeFacialSeek?snapshot.nativeFacialDuration:snapshot.timelineDuration);}int trackStart=SliderStart(timeline,r.depth),trackEnd=SliderEnd(timeline);if(!timeline)Text(dc,r.label,{14+r.depth*12,r.y,trackStart-6,r.y+r.rowHeight-3});if(HasFineSteps(r)){PaintStepButtons(dc,r,trackStart,trackEnd);trackStart+=stepButtonRoom;trackEnd-=stepButtonRoom;}Fill(dc,{trackStart,r.y+14,trackEnd,r.y+18},RGB(100,118,143));int x=trackStart+int((trackEnd-trackStart)*std::clamp((value-lo)/(hi-lo),0.f,1.f));Fill(dc,{x-4,r.y+7,x+4,r.y+25},RGB(109,187,242));wchar_t text[32]{};swprintf_s(text,integerFmt?L"%.0f":twoDecFmt?L"%.2f":L"%.1f",value);Text(dc,timeline?Seconds(value)+L" / "+Seconds(r.action==Action::MainSeek?snapshot.mainDuration:r.action==Action::NativeFacialSeek?snapshot.nativeFacialDuration:snapshot.timelineDuration):std::wstring(text),{SliderEnd(timeline)+8,r.y,width-12,r.y+r.rowHeight-3});}else if(r.action==Action::Page){Fill(dc,{8,r.y,width-8,r.y+r.rowHeight-3},RGB(22,28,39));for(const auto& tab:PageTabs(r.y)){const bool tabHover=i==hover&&hoverX>=tab.left&&hoverX<=tab.right&&hoverY>=tab.top&&hoverY<=tab.bottom;Fill(dc,{tab.left,tab.top,tab.right,tab.bottom},tabHover?RGB(60,77,102):page==tab.id?RGB(54,96,143):RGB(33,42,58));Text(dc,tab.label,{tab.left+6,tab.top,tab.right-2,tab.bottom});}}else if(r.action==Action::ReorderAnimation){Text(dc,r.label,{14,r.y,width-90,r.y+r.rowHeight-3});Text(dc,T(L"刪除"),{width-80,r.y,width-12,r.y+r.rowHeight-3},RGB(245,150,150));}else Text(dc,r.label,{14+r.depth*12,r.y,width-14,r.y+r.rowHeight-3},r.disabled?RGB(100,108,120):r.notice?RGB(190,202,217):RGB(235,240,250));}RestoreDC(dc,clip);SelectObject(dc,font);Fill(dc,{0,height-64,width,height},RGB(22,28,39));Text(dc,modalError.empty()?EaiLanguage::Translate(Wide(snapshot.status)):modalError,{12,height-62,width-12,height-32});Text(dc,T(L"Num0／Esc 返回遊戲 · 滾輪捲動 · ")+std::to_wstring(scroll/34+1)+L"／"+std::to_wstring(rows.size())+T(L" 項"),{12,height-32,width-12,height-2},RGB(160,178,201));}if(sideW>0)SetViewportOrgEx(dc,0,0,nullptr);BitBlt(dest,0,0,totalW,height,dc,0,0,SRCCOPY);
+constexpr int ScrollbarTrackWidth=6;
+struct ScrollbarLayout{bool visible=false;int trackTop=0,trackBottom=0,thumbTop=0,thumbBottom=0;};
+int ScrollMaxOffset(){int total=0;for(auto& row:rows)total+=row.rowHeight;return std::max(0,total-std::max(1,height-114));}
+ScrollbarLayout GetScrollbarLayout(){
+ ScrollbarLayout out;out.trackTop=FixedRowsEnd;out.trackBottom=height-66;
+ const int maxOffset=ScrollMaxOffset(),track=out.trackBottom-out.trackTop;
+ if(!expanded||maxOffset<=0||track<=0)return out;
+ int content=0;for(auto& row:rows)content+=row.rowHeight;content=std::max(1,content-102);
+ const int minThumb=std::min(28,track);
+ const int thumb=std::clamp(int((long long)track*std::max(1,height-216)/content),minThumb,track);
+ const int travel=track-thumb;
+ out.visible=true;out.thumbTop=out.trackTop+int((long long)std::clamp(scroll,0,maxOffset)*travel/maxOffset);out.thumbBottom=out.thumbTop+thumb;
+ return out;
+}
+int ScrollbarThumbTravel(){auto bar=GetScrollbarLayout();return bar.visible?(bar.trackBottom-bar.trackTop)-(bar.thumbBottom-bar.thumbTop):0;}
+int ScrollbarScrollFromThumbTop(int top){
+ auto bar=GetScrollbarLayout();const int travel=ScrollbarThumbTravel();
+ if(!bar.visible||travel<=0)return 0;
+ return std::clamp(int((long long)(top-bar.trackTop)*ScrollMaxOffset()/travel),0,ScrollMaxOffset());
+}
+bool ScrollbarHit(int x,int y){auto bar=GetScrollbarLayout();return bar.visible&&x>=width-8-ScrollbarTrackWidth-4&&x<width-2&&y>=bar.trackTop&&y<bar.trackBottom;}
+bool BeginScrollbarPress(int x,int y){
+ auto bar=GetScrollbarLayout();if(!bar.visible||!ScrollbarHit(x,y))return false;
+ scrollDragging=true;scrollDragStartY=y;scrollDragStartScroll=scroll;
+ if(y<bar.thumbTop||y>=bar.thumbBottom){scroll=ScrollbarScrollFromThumbTop(y-(bar.thumbBottom-bar.thumbTop)/2);scrollDragStartScroll=scroll;}
+ return true;
+}
+bool UpdateScrollbarDrag(int y){
+ if(!scrollDragging)return false;
+ const int travel=ScrollbarThumbTravel(),maxOffset=ScrollMaxOffset();
+ if(travel>0)scroll=std::clamp(scrollDragStartScroll+int((long long)(y-scrollDragStartY)*maxOffset/travel),0,maxOffset);
+ return true;
+}
+void EndScrollbarDrag(){scrollDragging=false;}
+void Paint(HWND window){PAINTSTRUCT ps{};const bool vrMode=vrPanelOpen.load();const int sideW=vrMode?vrSidebarWidth:0;const int totalW=width+sideW;HDC dest=BeginPaint(window,&ps),dc=CreateCompatibleDC(dest);HBITMAP bitmap=CreateCompatibleBitmap(dest,totalW,height);auto old=SelectObject(dc,bitmap);SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);if(sideW>0){PaintVrSidebar(dc,height);SetViewportOrgEx(dc,sideW,0,nullptr);}Fill(dc,{0,0,width,height},RGB(22,28,39));Fill(dc,{0,0,width,44},RGB(45,63,86));Fill(dc,{6,6,96,38},RGB(54,96,143));Text(dc,EaiLanguage::language==EaiLanguage::Language::Japanese?L"日本語 ▾":EaiLanguage::language==EaiLanguage::Language::English?L"English ▾":L"中文 ▾",{12,0,96,44});Text(dc,T(L"EAI面板(Num0)"),{106,0,width-8,44});if(expanded){int clip=SaveDC(dc);IntersectClipRect(dc,0,48,width,height-66);for(int i=0;i<int(rows.size());++i){auto& r=rows[i];if(i==2)IntersectClipRect(dc,0,FixedRowsEnd,width,height-66);if(r.y+r.rowHeight<48||r.y>height-66)continue;Fill(dc,{8+r.depth*12,r.y,width-8,r.y+r.rowHeight-3},!r.group.empty()?RGB(45,62,83):i==hover&&!r.paired&&r.action!=Action::Page&&r.action!=Action::Prepare?RGB(60,77,102):RGB(33,42,58));SelectObject(dc,r.title?titleFont:r.noteStyle?noteFont:font);if(r.action==Action::ActorBar){PaintActorBar(dc,r.y,i==hover?ActorColumn(hoverX):-1);}else if(r.action==Action::PairSelect){PaintPairListRow(dc,r,i==hover?PairListColumn(hoverX):-1);}else if(r.title){Text(dc,r.label,{14,r.y,width-14,r.y+r.rowHeight-3},RGB(255,255,255));}else if(r.warning){SetTextColor(dc,RGB(245,120,120));RECT rect{14+r.depth*12,r.y,width-14,r.y+r.rowHeight-3};DrawTextW(dc,r.label.c_str(),int(r.label.size()),&rect,DT_LEFT|DT_WORDBREAK); }else if(r.paired){if(i==hover)Fill(dc,hoverX<width/2?RECT{8+r.depth*12,r.y,width/2,r.y+r.rowHeight-3}:RECT{width/2+3,r.y,width-8,r.y+r.rowHeight-3},RGB(60,77,102));Fill(dc,{width/2,r.y,width/2+3,r.y+r.rowHeight-3},RGB(22,28,39));Text(dc,r.label,{14+r.depth*12,r.y,width/2-8,r.y+r.rowHeight-3},(r.disabled||r.leftDisabled)?RGB(100,108,120):RGB(235,240,250));Text(dc,r.rightLabel,{width/2+14,r.y,width-14,r.y+r.rowHeight-3},(r.disabled||r.rightDisabled)?RGB(100,108,120):RGB(235,240,250));}else if(r.slider){bool external=r.action==Action::ExternalValue||r.action==Action::ExternalMeshValue||r.action==Action::AttachmentTuning||r.action==Action::HandBreastTuning||r.action==Action::FootClearance||r.action==Action::FootRotation||r.action==Action::FootDoubleOffset||r.action==Action::PelvicTuning||r.action==Action::SoundVolume||r.action==Action::ClimaxThreshold||r.action==Action::ExpressionStudioTune||r.action==Action::VrWorldScale||r.action==Action::VrIpdScale||r.action==Action::VrMoveSpeed||r.action==Action::VrRenderScale||r.action==Action::VrSharpen;bool integerFmt=r.action==Action::PelvicTuning||r.action==Action::SoundVolume||(r.action==Action::HandBreastTuning&&r.index==0)||r.action==Action::FootRotation;bool twoDecFmt=(r.action==Action::BoneValue&&r.index>=6)||(external&&r.action!=Action::HandBreastTuning&&(r.action!=Action::ExpressionStudioTune||r.step<0.09f));bool timeline=r.action==Action::Seek||r.action==Action::MainSeek||r.action==Action::NativeFacialSeek;bool full=r.action==Action::BoneValue;float value=external?r.value:timeline?r.value:full?r.value:snapshot.grip[r.index];int field=full?r.index:r.index%21;float lo=full?(field<3?((r.boneKey=="0|@root"||r.boneKey=="1|@root")&&field!=1?-200.f:-100.f):field<6?-180.f:.1f):(field<3?-8.f:field<6?-60.f:-20.f),hi=full?(field<3?((r.boneKey=="0|@root"||r.boneKey=="1|@root")&&field!=1?200.f:100.f):field<6?180.f:3.f):(field<3?-8.f+16.f:field<6?60.f:100.f);if(external){lo=r.low;hi=r.high;}if(timeline){lo=0;hi=std::max(.2f,r.action==Action::MainSeek?snapshot.mainDuration:r.action==Action::NativeFacialSeek?snapshot.nativeFacialDuration:snapshot.timelineDuration);}int trackStart=SliderStart(timeline,r.depth),trackEnd=SliderEnd(timeline);if(!timeline)Text(dc,r.label,{14+r.depth*12,r.y,trackStart-6,r.y+r.rowHeight-3});if(HasFineSteps(r)){PaintStepButtons(dc,r,trackStart,trackEnd);trackStart+=stepButtonRoom;trackEnd-=stepButtonRoom;}Fill(dc,{trackStart,r.y+14,trackEnd,r.y+18},RGB(100,118,143));if(r.action==Action::Seek||r.action==Action::MainSeek){const auto& cues=r.action==Action::MainSeek?snapshot.mainClimaxTimes:snapshot.partnerClimaxTimes;for(float cue:cues){int cx=trackStart+int((trackEnd-trackStart)*std::clamp((cue-lo)/(hi-lo),0.f,1.f));Fill(dc,{cx-2,r.y+6,cx+3,r.y+26},RGB(255,96,180));Fill(dc,{cx-1,r.y+8,cx+2,r.y+24},RGB(255,178,224));}}int x=trackStart+int((trackEnd-trackStart)*std::clamp((value-lo)/(hi-lo),0.f,1.f));Fill(dc,{x-4,r.y+7,x+4,r.y+25},RGB(109,187,242));wchar_t text[32]{};swprintf_s(text,integerFmt?L"%.0f":twoDecFmt?L"%.2f":L"%.1f",value);Text(dc,timeline?Seconds(value)+L" / "+Seconds(r.action==Action::MainSeek?snapshot.mainDuration:r.action==Action::NativeFacialSeek?snapshot.nativeFacialDuration:snapshot.timelineDuration):std::wstring(text),{SliderEnd(timeline)+8,r.y,width-12,r.y+r.rowHeight-3});}else if(r.action==Action::Page){Fill(dc,{8,r.y,width-8,r.y+r.rowHeight-3},RGB(22,28,39));for(const auto& tab:PageTabs(r.y)){const bool tabHover=i==hover&&hoverX>=tab.left&&hoverX<=tab.right&&hoverY>=tab.top&&hoverY<=tab.bottom;Fill(dc,{tab.left,tab.top,tab.right,tab.bottom},tabHover?RGB(60,77,102):page==tab.id?RGB(54,96,143):RGB(33,42,58));Text(dc,tab.label,{tab.left+6,tab.top,tab.right-2,tab.bottom});}}else if(r.action==Action::ReorderAnimation){Text(dc,r.label,{14,r.y,width-90,r.y+r.rowHeight-3});Text(dc,T(L"刪除"),{width-80,r.y,width-12,r.y+r.rowHeight-3},RGB(245,150,150));}else Text(dc,r.label,{14+r.depth*12,r.y,width-14,r.y+r.rowHeight-3},r.disabled?RGB(100,108,120):r.notice?RGB(190,202,217):RGB(235,240,250));}RestoreDC(dc,clip);SelectObject(dc,font);{auto bar=GetScrollbarLayout();if(bar.visible){const int left=width-8-ScrollbarTrackWidth,right=width-8;const bool active=scrollDragging||scrollbarHover;Fill(dc,{left-1,bar.trackTop,right+1,bar.trackBottom},RGB(15,20,30));Fill(dc,{left,bar.thumbTop,right,bar.thumbBottom},active?RGB(150,196,246):RGB(92,130,180));Fill(dc,{left+2,bar.thumbTop+3,right-2,bar.thumbBottom-3},active?RGB(185,220,255):RGB(120,160,208));}}Fill(dc,{0,height-64,width,height},RGB(22,28,39));Text(dc,modalError.empty()?EaiLanguage::Translate(Wide(snapshot.status)):modalError,{12,height-62,width-12,height-32});Text(dc,T(L"Num0／Esc 返回遊戲 · 滾輪捲動 · ")+std::to_wstring(scroll/34+1)+L"／"+std::to_wstring(rows.size())+T(L" 項"),{12,height-32,width-12,height-2},RGB(160,178,201));}if(sideW>0)SetViewportOrgEx(dc,0,0,nullptr);BitBlt(dest,0,0,totalW,height,dc,0,0,SRCCOPY);
  if(vrMode&&totalW>0&&height>0){
   BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=totalW;bi.bmiHeader.biHeight=-height;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
   std::vector<uint8_t> tmp(size_t(totalW)*size_t(height)*4);
@@ -620,11 +742,10 @@ void Paint(HWND window){PAINTSTRUCT ps{};const bool vrMode=vrPanelOpen.load();co
  }
  SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);EndPaint(window,&ps);}
 int Hit(int y){for(int i=0;i<int(rows.size());++i)if(y>=(i<2?48:FixedRowsEnd)&&y<height-66&&y>=rows[i].y&&y<rows[i].y+rows[i].rowHeight-3)return i;return -1;}
-void BeginTune(int index,int x){if(index<0||index>=int(rows.size())||!rows[index].slider)return;const auto row=rows[index];bool external=row.action==Action::ExternalValue||row.action==Action::ExternalMeshValue||row.action==Action::AttachmentTuning||row.action==Action::HandBreastTuning||row.action==Action::PelvicTuning||row.action==Action::SoundVolume||row.action==Action::ClimaxThreshold||row.action==Action::ExpressionStudioTune||row.action==Action::VrWorldScale||row.action==Action::VrIpdScale||row.action==Action::VrMoveSpeed||row.action==Action::VrRenderScale||row.action==Action::VrSharpen;bool full=row.action==Action::BoneValue;int field=full?row.index:row.index%21;const bool isTimeline=row.action==Action::Seek||row.action==Action::MainSeek||row.action==Action::NativeFacialSeek;sliderDrag=SliderDrag{};sliderDrag.command={external?row.action:isTimeline?row.action:full?Action::BoneValue:Action::Grip,row.index,0,row.boneKey};if(row.action==Action::ExternalMeshValue)sliderDrag.command.extraValue=float(row.meshField);sliderDrag.initial=external?row.value:isTimeline?row.value:full?row.value:snapshot.grip[row.index];sliderDrag.low=full?(field<3?((row.boneKey=="0|@root"||row.boneKey=="1|@root")&&field!=1?-200.f:-100.f):field<6?-180.f:.1f):(field<3?-8.f:field<6?-60.f:-20.f);sliderDrag.high=full?(field<3?((row.boneKey=="0|@root"||row.boneKey=="1|@root")&&field!=1?200.f:100.f):field<6?180.f:3.f):(field<3?8.f:field<6?60.f:100.f);sliderDrag.step=full?(field<3?.1f:field<6?1.f:.01f):(field<3?.1f:1.f);if(external){sliderDrag.low=row.low;sliderDrag.high=row.high;sliderDrag.step=row.step;}if(isTimeline){sliderDrag.low=0;sliderDrag.high=row.action==Action::MainSeek?snapshot.mainDuration:row.action==Action::NativeFacialSeek?snapshot.nativeFacialDuration:snapshot.timelineDuration;sliderDrag.step=1.f/30;}sliderDrag.startX=x;sliderDrag.pixels=float(SliderEnd(isTimeline)-SliderStart(isTimeline,row.depth)-(HasFineSteps(row)?2*stepButtonRoom:0));sliderDrag.active=true;if(full&&!row.boneKey.empty()){lastFocusedBoneKey=row.boneKey;lastFocusedBoneField=row.index;}}
+void BeginTune(int index,int x){if(index<0||index>=int(rows.size())||!rows[index].slider)return;const auto row=rows[index];bool external=row.action==Action::ExternalValue||row.action==Action::ExternalMeshValue||row.action==Action::AttachmentTuning||row.action==Action::HandBreastTuning||row.action==Action::FootClearance||row.action==Action::FootRotation||row.action==Action::FootDoubleOffset||row.action==Action::PelvicTuning||row.action==Action::SoundVolume||row.action==Action::ClimaxThreshold||row.action==Action::ExpressionStudioTune||row.action==Action::VrWorldScale||row.action==Action::VrIpdScale||row.action==Action::VrMoveSpeed||row.action==Action::VrRenderScale||row.action==Action::VrSharpen;bool full=row.action==Action::BoneValue;int field=full?row.index:row.index%21;const bool isTimeline=row.action==Action::Seek||row.action==Action::MainSeek||row.action==Action::NativeFacialSeek;sliderDrag=SliderDrag{};sliderDrag.command={external?row.action:isTimeline?row.action:full?Action::BoneValue:Action::Grip,row.index,0,row.boneKey};if(row.action==Action::ExternalMeshValue)sliderDrag.command.extraValue=float(row.meshField);sliderDrag.initial=external?row.value:isTimeline?row.value:full?row.value:snapshot.grip[row.index];sliderDrag.low=full?(field<3?((row.boneKey=="0|@root"||row.boneKey=="1|@root")&&field!=1?-200.f:-100.f):field<6?-180.f:.1f):(field<3?-8.f:field<6?-60.f:-20.f);sliderDrag.high=full?(field<3?((row.boneKey=="0|@root"||row.boneKey=="1|@root")&&field!=1?200.f:100.f):field<6?180.f:3.f):(field<3?8.f:field<6?60.f:100.f);sliderDrag.step=full?(field<3?.1f:field<6?1.f:.01f):(field<3?.1f:1.f);if(external){sliderDrag.low=row.low;sliderDrag.high=row.high;sliderDrag.step=row.step;}if(isTimeline){sliderDrag.low=0;sliderDrag.high=row.action==Action::MainSeek?snapshot.mainDuration:row.action==Action::NativeFacialSeek?snapshot.nativeFacialDuration:snapshot.timelineDuration;sliderDrag.step=1.f/30;}sliderDrag.startX=x;sliderDrag.pixels=float(SliderEnd(isTimeline)-SliderStart(isTimeline,row.depth)-(HasFineSteps(row)?2*stepButtonRoom:0));sliderDrag.active=true;if(full&&!row.boneKey.empty()){lastFocusedBoneKey=row.boneKey;lastFocusedBoneField=row.index;}}
 void FinishTune(){
  if(sliderDrag.active&&execute&&(sliderDrag.command.action==Action::SoundVolume||
-    sliderDrag.command.action==Action::ClimaxThreshold||
-    sliderDrag.command.action==Action::HandBreastTuning))execute({Action::SaveSound});
+    sliderDrag.command.action==Action::ClimaxThreshold))execute({Action::SaveSound});
  sliderDrag.active=false;
 }
 void ApplyTune(float value){if(!sliderDrag.active||!execute)return;auto command=sliderDrag.command;command.value=value;execute(command);for(auto& row:rows)if(row.slider&&row.action==command.action&&row.index==command.index&&row.boneKey==command.text&&(command.action!=Action::ExternalMeshValue||row.meshField==int(command.extraValue)))row.value=command.value;if(command.action==Action::Grip)snapshot.grip[command.index]=command.value;}
@@ -634,7 +755,7 @@ void Tune(int,int x){ApplyTune(sliderDrag.Value(x));}
 void StepTune(int index,int direction){
  const auto& row=rows[index];
  BeginTune(index,0);
- float increment=((row.action==Action::ExternalValue||row.action==Action::HandBreastTuning)&&row.step==1.f)?1.f:.1f;
+ float increment=((row.action==Action::ExternalValue||row.action==Action::HandBreastTuning||row.action==Action::FootRotation)&&row.step==1.f)?1.f:.1f;
  ApplyTune(std::clamp(sliderDrag.initial+direction*increment,sliderDrag.low,sliderDrag.high));
  FinishTune();
 }
@@ -862,24 +983,54 @@ void RenderLiquidOverlayWindow(HWND panelWnd){
  UpdateLayeredWindow(liquidOverlayWindow,nullptr,&ptDst,&sz,liquidMemDc,&ptSrc,0,&bf,ULW_ALPHA);
  ShowWindow(liquidOverlayWindow,SW_SHOWNOACTIVATE);
 }
+void SyncBoneGizmoSelection(int field){
+ if(field<0||field>8)return;
+ lastFocusedBoneField=field;
+ boneGizmoAxis=field%3;
+ boneGizmoMode=field/3;
+}
+bool BoneGizmoValueFor(const std::string& key,int field,float& value){
+ if(key.empty()||field<0||field>8)return false;
+ if(boneGizmoDrag.active&&boneGizmoDrag.boneKey==key&&boneGizmoDrag.field==field){value=boneGizmoDragLastApplied;return true;}
+ for(const auto& b:snapshot.bones){
+  if(b.key==key){value=b.values[size_t(field)];return true;}
+ }
+ return false;
+}
+std::wstring FormatBoneGizmoValue(int field,float value){
+ wchar_t text[48]{};
+ if(field<3)swprintf_s(text,L"%.1f cm",double(value));
+ else if(field<6)swprintf_s(text,L"%.1f°",double(value));
+ else swprintf_s(text,L"%.2f×",double(value));
+ return text;
+}
+std::wstring BoneGizmoModeLabel(int mode){
+ std::wstring text=mode==0?T(L"位移 "):mode==1?T(L"旋轉 "):T(L"縮放 ");
+ if(!text.empty()&&text.back()==L' ')text.pop_back();
+ return text;
+}
 void UpdateBonePreviewFocus(){
  const bool adjustMode=boneGizmoEnabled&&!closing&&!fileDialogOpen&&!vrPanelOpen.load();
  std::string key;
  int field=-1;
  if(adjustMode){
-  if(expanded&&page==1){
+  if(boneGizmoDrag.active&&!boneGizmoDrag.boneKey.empty()){
+   // While dragging a 3D gizmo handle keep that bone/field highlighted regardless of panel hover.
+   key=boneGizmoDrag.boneKey;
+   field=boneGizmoDrag.field;
+  }else if(expanded&&page==1){
    if(sliderDrag.active&&sliderDrag.command.action==Action::BoneValue&&!sliderDrag.command.text.empty()){
     key=sliderDrag.command.text;
     field=sliderDrag.command.index;
     lastFocusedBoneKey=key;
-    lastFocusedBoneField=field;
+    SyncBoneGizmoSelection(field);
    }else if(hover>=0&&hover<int(rows.size())){
     const auto& hr=rows[hover];
     if(hr.action==Action::BoneValue&&!hr.boneKey.empty()){
      key=hr.boneKey;
      field=hr.index;
      lastFocusedBoneKey=key;
-     lastFocusedBoneField=field;
+     SyncBoneGizmoSelection(field);
     }else if(hr.group.starts_with("fullNode")&&hr.group.size()>8){
      key=hr.group.substr(8);
      field=-1;
@@ -901,13 +1052,61 @@ void UpdateBonePreviewFocus(){
    }
   }else if(!lastFocusedBoneKey.empty()){
    key=lastFocusedBoneKey;
-   field=-1;
+   field=lastFocusedBoneField;
   }
  }
  std::lock_guard lock(boneFocusMutex);
  boneFocusAdjustShared=adjustMode;
  boneFocusKeyShared=std::move(key);
  boneFocusFieldShared=field;
+}
+void SelectBoneGizmoAxis(int requestedAxis,bool cycle){
+ if(!boneGizmoEnabled||boneGizmoDrag.active)return;
+ UpdateBonePreviewFocus();
+ {
+  std::lock_guard lock(boneFocusMutex);
+  if(!boneFocusKeyShared.empty())lastFocusedBoneKey=boneFocusKeyShared;
+ }
+ int newMode=boneGizmoMode;
+ const int field=BoneGizmo::GizmoAxisSelection(lastFocusedBoneField,requestedAxis,boneGizmoMode,cycle,newMode);
+ if(field<0||field>8)return;
+ boneGizmoMode=newMode;
+ boneGizmoAxis=field%3;
+ lastFocusedBoneField=field;
+ UpdateBonePreviewFocus();
+ boneGizmoDirty.store(true);
+ if(HWND pw=panel.load())InvalidateRect(pw,nullptr,FALSE);
+}
+void SelectBoneGizmoMode(int requestedMode,bool cycle){
+ if(!boneGizmoEnabled||boneGizmoDrag.active)return;
+ UpdateBonePreviewFocus();
+ {
+  std::lock_guard lock(boneFocusMutex);
+  if(!boneFocusKeyShared.empty())lastFocusedBoneKey=boneFocusKeyShared;
+ }
+ int newAxis=boneGizmoAxis;
+ const int field=BoneGizmo::GizmoModeSelection(lastFocusedBoneField,requestedMode,boneGizmoAxis,cycle,newAxis);
+ if(field<0||field>8)return;
+ boneGizmoMode=field/3;
+ boneGizmoAxis=newAxis;
+ lastFocusedBoneField=field;
+ UpdateBonePreviewFocus();
+ boneGizmoDirty.store(true);
+ if(HWND pw=panel.load())InvalidateRect(pw,nullptr,FALSE);
+}
+void PollBoneGizmoAxisKeys(){
+ static bool prevX=false,prevY=false,prevZ=false,prevTab=false,prevAdd=false;
+ auto held=[](int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;};
+ const bool x=held('X'),y=held('Y'),z=held('Z'),tab=held(VK_TAB),add=held(VK_ADD);
+ const bool edgeX=x&&!prevX,edgeY=y&&!prevY,edgeZ=z&&!prevZ,edgeTab=tab&&!prevTab,edgeAdd=add&&!prevAdd;
+ prevX=x;prevY=y;prevZ=z;prevTab=tab;prevAdd=add;
+ if(!edgeX&&!edgeY&&!edgeZ&&!edgeTab&&!edgeAdd)return;
+ if(!boneGizmoEnabled||editing.load()||boneGizmoDrag.active)return;
+ if(((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_MENU)|GetAsyncKeyState(VK_SHIFT)|GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN))&0x8000)!=0)return;
+ if(edgeX)SelectBoneGizmoAxis(0,false);
+ else if(edgeY)SelectBoneGizmoAxis(1,false);
+ else if(edgeZ)SelectBoneGizmoAxis(2,false);
+ else SelectBoneGizmoMode(boneGizmoMode,true);
 }
 void FreeBoneGizmoSurface(){
  if(boneGizmoDib){DeleteObject(boneGizmoDib);boneGizmoDib=nullptr;}
@@ -977,26 +1176,113 @@ void JumpToBoneInPanel(HWND panelWnd,const std::string& key,int actor,const std:
  UpdateBonePreviewFocus();
  InvalidateRect(panelWnd,nullptr,FALSE);
 }
-BoneGizmo::PickedBone PickBoneAtScreenPos(int screenX,int screenY){
- if(!boneGizmoEnabled||closing||fileDialogOpen||popupMenuOpen||vrPanelOpen.load())return {};
- if(!owner||!boneGizmoLastFrame.valid)return {};
- if((GetAsyncKeyState(VK_RBUTTON)&0x8000)!=0)return {};
+bool BoneGizmoScreenContextAt(int screenX,int screenY,RECT& client,POINT& origin){
+ if(!boneGizmoEnabled||closing||fileDialogOpen||popupMenuOpen||vrPanelOpen.load())return false;
+ if(!owner||!boneGizmoLastFrame.valid)return false;
+ if((GetAsyncKeyState(VK_RBUTTON)&0x8000)!=0)return false;
  if(HWND pw=panel.load();pw&&IsWindowVisible(pw)){
   RECT pr{};POINT sp{screenX,screenY};
-  if(GetWindowRect(pw,&pr)&&PtInRect(&pr,sp))return {};
+  if(GetWindowRect(pw,&pr)&&PtInRect(&pr,sp))return false;
  }
- RECT client{};POINT origin{};
- if(!GetClientRect(owner,&client)||!ClientToScreen(owner,&origin)||client.right<=16||client.bottom<=16)return {};
+ if(!GetClientRect(owner,&client)||!ClientToScreen(owner,&origin)||client.right<=16||client.bottom<=16)return false;
  const float mx=float(screenX-origin.x),my=float(screenY-origin.y);
- if(mx<0.f||my<0.f||mx>float(client.right)||my>float(client.bottom))return {};
+ return mx>=0.f&&my>=0.f&&mx<=float(client.right)&&my<=float(client.bottom);
+}
+BoneGizmo::PickedBone PickBoneAtScreenPos(int screenX,int screenY){
+ RECT client{};POINT origin{};
+ if(!BoneGizmoScreenContextAt(screenX,screenY,client,origin))return {};
+ const float mx=float(screenX-origin.x),my=float(screenY-origin.y);
  const float fw=float(client.right),fh=float(client.bottom);
  return BoneGizmo::PickBoneAtScreenPoint(boneGizmoLastFrame,mx/fw,my/fh,16.f/fw,16.f/fh,8.f/fw,8.f/fh);
+}
+BoneGizmo::GizmoHandlePick PickGizmoHandleAtScreenPos(int screenX,int screenY){
+ RECT client{};POINT origin{};
+ if(!BoneGizmoScreenContextAt(screenX,screenY,client,origin))return {};
+ const float mx=float(screenX-origin.x),my=float(screenY-origin.y);
+ const float fw=float(client.right),fh=float(client.bottom);
+ return BoneGizmo::PickGizmoHandleAtScreenPoint(boneGizmoLastFrame,mx/fw,my/fh,9.f/fw,9.f/fh,7.f/fw,7.f/fh,13.f/fw,13.f/fh);
+}
+float NormalizeBoneGizmoDragValue(const std::string& key,int field,float raw){
+ if(field<0||field>=9)return raw;
+ if(field<3){
+  const float lim=(field!=1&&(key=="0|@root"||key=="1|@root"))?200.f:100.f;
+  return std::clamp(std::round(raw*10.f)/10.f,-lim,lim);
+ }
+ if(field<6){
+  float value=std::fmod(raw+180.f,360.f);
+  if(value<0.f)value+=360.f;
+  value-=180.f;
+  const float rounded=std::round(value);
+  return rounded==0.f?0.f:rounded;
+ }
+ return std::clamp(std::round(raw*100.f)/100.f,0.1f,3.f);
+}
+bool StartBoneGizmoDrag(int screenX,int screenY,const BoneGizmo::GizmoHandlePick& handle){
+ RECT client{};POINT origin{};
+ if(!handle.valid||!BoneGizmoScreenContextAt(screenX,screenY,client,origin))return false;
+ if(readSnapshot)snapshot=readSnapshot();
+ const auto& frame=boneGizmoLastFrame;
+ if(frame.boneKey.empty()||frame.boneActor<0||frame.boneActor>1)return false;
+ const bool scaleModifier=(GetAsyncKeyState(VK_CONTROL)&0x8000)!=0;
+ const int field=BoneGizmo::ResolveGizmoHandleField(frame,handle,scaleModifier);
+ if(field<0||field>8)return false;
+ if(field>=6&&!snapshot.scaleAvailable)return false;
+ float startValue=0.f;
+ bool found=false;
+ for(const auto& b:snapshot.bones){
+  if(b.key==frame.boneKey){startValue=b.values[size_t(field)];found=true;break;}
+ }
+ if(!found)return false;
+ const float clientX=float(screenX-origin.x),clientY=float(screenY-origin.y);
+ BoneGizmo::GizmoDrag drag{};
+ if(!BoneGizmo::BeginGizmoDrag(frame,handle,field,startValue,clientX,clientY,int(client.right),int(client.bottom),frame.boneKey,drag))return false;
+ boneGizmoDrag=std::move(drag);
+ boneGizmoDragLastApplied=startValue;
+ lastFocusedBoneKey=frame.boneKey;
+ SyncBoneGizmoSelection(field);
+ UpdateBonePreviewFocus();
+ return true;
+}
+void UpdateBoneGizmoDragAt(int screenX,int screenY){
+ if(!boneGizmoDrag.active||!owner||!IsWindow(owner))return;
+ RECT client{};POINT origin{};
+ if(!GetClientRect(owner,&client)||!ClientToScreen(owner,&origin))return;
+ const float clientX=float(screenX-origin.x),clientY=float(screenY-origin.y);
+ float raw=0.f;
+ if(!BoneGizmo::UpdateGizmoDrag(boneGizmoDrag,clientX,clientY,raw))return;
+ const float value=NormalizeBoneGizmoDragValue(boneGizmoDrag.boneKey,boneGizmoDrag.field,raw);
+ if(value==boneGizmoDragLastApplied)return;
+ boneGizmoDragLastApplied=value;
+ for(auto& b:snapshot.bones){
+  if(b.key==boneGizmoDrag.boneKey){b.values[size_t(boneGizmoDrag.field)]=value;break;}
+ }
+ if(execute){
+  Command command{Action::BoneValue};
+  command.index=boneGizmoDrag.field;
+  command.value=value;
+  command.text=boneGizmoDrag.boneKey;
+  execute(command);
+ }
+}
+void EndBoneGizmoDrag(){
+ if(!boneGizmoDrag.active)return;
+ boneGizmoDrag={};
+ UpdateBonePreviewFocus();
+ if(HWND pw=panel.load())InvalidateRect(pw,nullptr,FALSE);
+}
+void CancelBoneGizmoDragIfActive(){
+ if(!boneGizmoDrag.active)return;
+ EndBoneGizmoDrag();
+ if(boneGizmoWindow&&GetCapture()==boneGizmoWindow)ReleaseCapture();
 }
 LRESULT CALLBACK BoneGizmoProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
  switch(msg){
   case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
   case WM_NCHITTEST:{
-   auto picked=PickBoneAtScreenPos(GET_X_LPARAM(l),GET_Y_LPARAM(l));
+   if(boneGizmoDrag.active)return HTCLIENT;
+   const int sx=GET_X_LPARAM(l),sy=GET_Y_LPARAM(l);
+   if(PickGizmoHandleAtScreenPos(sx,sy).valid)return HTCLIENT;
+   auto picked=PickBoneAtScreenPos(sx,sy);
    return picked.valid?HTCLIENT:HTTRANSPARENT;
   }
   case WM_SETCURSOR:{
@@ -1007,19 +1293,50 @@ LRESULT CALLBACK BoneGizmoProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
    break;
   }
   case WM_LBUTTONDOWN:{
+   if(boneGizmoDrag.active)return 0;
    POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
    ClientToScreen(hwnd,&pt);
+   const auto handle=PickGizmoHandleAtScreenPos(pt.x,pt.y);
+   if(handle.valid&&StartBoneGizmoDrag(pt.x,pt.y,handle)){
+    SetCapture(hwnd);
+    return 0;
+   }
    auto picked=PickBoneAtScreenPos(pt.x,pt.y);
    if(picked.valid){
     JumpToBoneInPanel(panel.load(),picked.key,picked.actor,picked.group,picked.name);
    }
    return 0;
   }
+  case WM_MOUSEMOVE:{
+   if(boneGizmoDrag.active){
+    POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+    ClientToScreen(hwnd,&pt);
+    UpdateBoneGizmoDragAt(pt.x,pt.y);
+    return 0;
+   }
+   break;
+  }
+  case WM_LBUTTONUP:{
+   if(boneGizmoDrag.active){
+    POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+    ClientToScreen(hwnd,&pt);
+    UpdateBoneGizmoDragAt(pt.x,pt.y);
+    EndBoneGizmoDrag();
+    ReleaseCapture();
+    return 0;
+   }
+   break;
+  }
+  case WM_CAPTURECHANGED:{
+   if(boneGizmoDrag.active&&GetCapture()!=hwnd)EndBoneGizmoDrag();
+   break;
+  }
  }
  return DefWindowProcW(hwnd,msg,w,l);
 }
 void RenderBoneGizmoWindow(HWND panelWnd){
  if(!boneGizmoEnabled||!boneGizmoHasData.load()||vrPanelOpen.load()){
+  CancelBoneGizmoDragIfActive();
   boneGizmoHoverActive=false;boneGizmoHoverKey.clear();
   if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);
   if(boneGizmoTimerOn&&panelWnd){KillTimer(panelWnd,3);boneGizmoTimerOn=false;}
@@ -1030,6 +1347,7 @@ void RenderBoneGizmoWindow(HWND panelWnd){
  RECT rect{};POINT origin{};
  if(!owner||fgPid!=GetCurrentProcessId()||IsIconic(owner)||
     !GetClientRect(owner,&rect)||!ClientToScreen(owner,&origin)||rect.right<=16||rect.bottom<=16){
+  CancelBoneGizmoDragIfActive();
   boneGizmoHoverActive=false;boneGizmoHoverKey.clear();
   if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);
   return;
@@ -1040,15 +1358,19 @@ void RenderBoneGizmoWindow(HWND panelWnd){
   frame=boneGizmoPending;
  }
  if(!frame.valid){
+  CancelBoneGizmoDragIfActive();
   boneGizmoHoverActive=false;boneGizmoHoverKey.clear();boneGizmoLastFrame={};
   if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);
   return;
  }
  boneGizmoLastFrame=frame;
+ PollBoneGizmoAxisKeys();
  POINT curPt{};
  BoneGizmo::PickedBone hovered{};
- if(GetCursorPos(&curPt))hovered=PickBoneAtScreenPos(curPt.x,curPt.y);
- boneGizmoHoverActive=hovered.valid;
+ const bool cursorKnown=GetCursorPos(&curPt)!=0;
+ const bool hoveringHandle=cursorKnown&&!boneGizmoDrag.active&&PickGizmoHandleAtScreenPos(curPt.x,curPt.y).valid;
+ if(cursorKnown&&!hoveringHandle&&!boneGizmoDrag.active)hovered=PickBoneAtScreenPos(curPt.x,curPt.y);
+ boneGizmoHoverActive=hovered.valid||hoveringHandle||boneGizmoDrag.active;
  const bool hoverChanged=(hovered.key!=boneGizmoHoverKey);
  if(!boneGizmoDirty.exchange(false)&&!hoverChanged)return;
  boneGizmoHoverKey=hovered.key;
@@ -1113,6 +1435,26 @@ void RenderBoneGizmoWindow(HWND panelWnd){
    for(int px=minX;px<=maxX;++px){
     const int dx=px-icx;
     if(dx*dx+dy2<=rSq&&row[px]==0)row[px]=0x01000000u;
+   }
+  }
+ };
+ auto stampHitLine=[&](float x0,float y0,float x1,float y1,int rad){
+  const float vx=x1-x0,vy=y1-y0;
+  const float lenSq=vx*vx+vy*vy;
+  const int rSq=rad*rad;
+  const int minX=std::max(0,int(std::floor(std::min(x0,x1)-rad-1.f)));
+  const int maxX=std::min(w-1,int(std::ceil(std::max(x0,x1)+rad+1.f)));
+  const int minY=std::max(0,int(std::floor(std::min(y0,y1)-rad-1.f)));
+  const int maxY=std::min(h-1,int(std::ceil(std::max(y0,y1)+rad+1.f)));
+  for(int py=minY;py<=maxY;++py){
+   uint32_t* row=boneGizmoPixels+size_t(py)*size_t(w);
+   const float fy=float(py)+0.5f;
+   for(int px=minX;px<=maxX;++px){
+    if(row[px]!=0)continue;
+    const float fx=float(px)+0.5f;
+    const float t=lenSq>1e-4f?std::clamp(((fx-x0)*vx+(fy-y0)*vy)/lenSq,0.f,1.f):0.f;
+    const float dx=fx-(x0+vx*t),dy=fy-(y0+vy*t);
+    if(dx*dx+dy*dy<=float(rSq))row[px]=0x01000000u;
    }
   }
  };
@@ -1224,9 +1566,19 @@ void RenderBoneGizmoWindow(HWND panelWnd){
 
  const float fw=float(w),fh=float(h);
 
- // 0) Invisible alpha=1 hit disks around every joint so WM_NCHITTEST hits within a comfortable 14px click zone.
+ // 0) Invisible alpha=1 hit pixels around joints and gizmo handles so WM_NCHITTEST is reached across the
+ // whole comfortable click zone, not only on the crisp 1-4px strokes.
  for(const auto& j:frame.joints){
   stampHitDisk(j.x*fw,j.y*fh,14);
+ }
+ for(const auto& seg:frame.ringSegments){
+  stampHitLine(seg.x0*fw,seg.y0*fh,seg.x1*fw,seg.y1*fh,9);
+ }
+ for(const auto& arr:frame.axisArrows){
+  if(arr.isAxle&&!arr.overviewTick)continue;
+  const float ax=arr.x0*fw,ay=arr.y0*fh,bx=arr.x1*fw,by=arr.y1*fh;
+  stampHitLine(ax+(bx-ax)*0.18f,ay+(by-ay)*0.18f,bx,by,6);
+  stampHitDisk(bx,by,12);
  }
 
  // 1) MMD-style translucent skeleton links (actor 1 = sky blue, actor 0 = mint-aqua, selected = amber, hovered = cyan)
@@ -1313,14 +1665,27 @@ void RenderBoneGizmoWindow(HWND panelWnd){
   drawRingDot(cx,cy,3.8f,1.6f,1.00f,0.82f,0.32f,0.98f,0.82f);
 
   std::wstring label=Wide(frame.boneLabel);
+  int axis=std::clamp(boneGizmoAxis,0,2);
   if(frame.activeField>=0&&frame.activeField<9){
+   axis=frame.activeField%3;
    const wchar_t* modeStr=frame.activeField<3?T(L"位移 "):frame.activeField<6?T(L"旋轉 "):T(L"縮放 ");
    label+=L" · ";
    label+=modeStr;
-   label+=L"XYZ"[frame.activeField%3];
+   label+=L"XYZ"[axis];
+   float value=0.f;
+   if(BoneGizmoValueFor(frame.boneKey,frame.activeField,value)){
+    label+=L"  ";
+    label+=FormatBoneGizmoValue(frame.activeField,value);
+   }
+  }else{
+   label+=L" · ";
+   label+=BoneGizmoModeLabel(boneGizmoMode);
+   label+=L" · ";
+   label+=T(L"軸 ");
+   label+=L"XYZ"[axis];
   }
   float ar=1.00f,ag=0.78f,ab=0.30f;
-  if(frame.activeField>=0&&frame.activeField<9)axisColor(uint8_t(frame.activeField%3),true,ar,ag,ab);
+  axisColor(uint8_t(axis),true,ar,ag,ab);
   drawPill(cx,cy,label,ar,ag,ab,false);
  }
 
@@ -1342,15 +1707,259 @@ void RenderBoneGizmoWindow(HWND panelWnd){
  HWND insertAfter=(panelWnd&&IsWindowVisible(panelWnd))?panelWnd:HWND_TOP;
  SetWindowPos(boneGizmoWindow,insertAfter,origin.x,origin.y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
 }
-void Tick(HWND window){if(closing||fileDialogOpen||popupMenuOpen){if(expressionGaugeWindow)ShowWindow(expressionGaugeWindow,SW_HIDE);if(attachmentMarkerWindow)ShowWindow(attachmentMarkerWindow,SW_HIDE);if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);return;}if(readSnapshot)snapshot=readSnapshot();static ULONGLONG langCheck=0;const auto now=GetTickCount64();if(now>=langCheck){langCheck=now+1500;LoadLanguage();}HWND foreground=GetForegroundWindow();DWORD pid=0;GetWindowThreadProcessId(foreground,&pid);if(!editing&&pid==GetCurrentProcessId()&&foreground!=window&&GetAncestor(foreground,GA_ROOT)!=window){HWND root=GetAncestor(foreground,GA_ROOT);if(IsWindow(root)&&IsWindowVisible(root))owner=root;}
+void FreeFootPlaneSurface(){
+ if(footPlaneDib){DeleteObject(footPlaneDib);footPlaneDib=nullptr;}
+ if(footPlaneMemDc){DeleteDC(footPlaneMemDc);footPlaneMemDc=nullptr;}
+ footPlanePixels=nullptr;footPlaneDibW=footPlaneDibH=0;
+}
+void RenderFootPlaneWindow(HWND panelWnd){
+ if(!footPlaneHasData.load()||vrPanelOpen.load()){
+  if(footPlaneWindow)ShowWindow(footPlaneWindow,SW_HIDE);
+  if(footPlaneTimerOn&&panelWnd){KillTimer(panelWnd,4);footPlaneTimerOn=false;}
+  return;
+ }
+ if(!footPlaneTimerOn&&panelWnd){SetTimer(panelWnd,4,16,nullptr);footPlaneTimerOn=true;}
+ if(!footPlaneDirty.exchange(false))return;
+ HWND fg=GetForegroundWindow();DWORD fgPid=0;GetWindowThreadProcessId(fg,&fgPid);
+ RECT rect{};POINT origin{};
+ if(!owner||fgPid!=GetCurrentProcessId()||IsIconic(owner)||
+    !GetClientRect(owner,&rect)||!ClientToScreen(owner,&origin)||rect.right<=16||rect.bottom<=16){
+  if(footPlaneWindow)ShowWindow(footPlaneWindow,SW_HIDE);
+  return;
+ }
+ MouthContact::FootPlanePreview preview{};
+ {
+  std::lock_guard lock(footPlaneMutex);
+  preview=footPlanePending;
+ }
+ if(!preview.valid){
+  if(footPlaneWindow)ShowWindow(footPlaneWindow,SW_HIDE);
+  return;
+ }
+ const int w=rect.right,h=rect.bottom;
+ if(!footPlaneWindow){
+  WNDCLASSW cls{};cls.lpfnWndProc=DefWindowProcW;cls.hInstance=instance;cls.lpszClassName=footPlaneClass;
+  RegisterClassW(&cls);
+  footPlaneWindow=CreateWindowExW(
+   WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_LAYERED,
+   footPlaneClass,L"",WS_POPUP,origin.x,origin.y,w,h,owner,nullptr,instance,nullptr);
+  if(!footPlaneWindow)return;
+ }
+ if(!footPlaneMemDc||!footPlaneDib||footPlaneDibW!=w||footPlaneDibH!=h){
+  FreeFootPlaneSurface();
+  HDC screen=GetDC(nullptr);
+  footPlaneMemDc=CreateCompatibleDC(screen);
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth=w;
+  bi.bmiHeader.biHeight=-h;
+  bi.bmiHeader.biPlanes=1;
+  bi.bmiHeader.biBitCount=32;
+  bi.bmiHeader.biCompression=BI_RGB;
+  void* bits=nullptr;
+  footPlaneDib=CreateDIBSection(screen,&bi,DIB_RGB_COLORS,&bits,nullptr,0);
+  ReleaseDC(nullptr,screen);
+  if(!footPlaneMemDc||!footPlaneDib||!bits){FreeFootPlaneSurface();return;}
+  SelectObject(footPlaneMemDc,footPlaneDib);
+  footPlanePixels=static_cast<uint32_t*>(bits);
+  footPlaneDibW=w;footPlaneDibH=h;
+ }
+ std::memset(footPlanePixels,0,size_t(w)*size_t(h)*4);
+
+ const float fw=float(w-1),fh=float(h-1);
+ auto toX=[&](const MouthContact::FootPlanePreview::Pt& p){return p.x*fw;};
+ auto toY=[&](const MouthContact::FootPlanePreview::Pt& p){return (1.f-p.y)*fh;};
+ auto blendPixel=[&](int px,int py,float r,float g,float b,float a){
+  if(px<0||py<0||px>=w||py>=h||a<=0.004f)return;
+  a=std::clamp(a,0.f,1.f);
+  uint32_t& dst=footPlanePixels[size_t(py)*size_t(w)+size_t(px)];
+  const float da=float((dst>>24)&0xFF)/255.f;
+  const float dr=float((dst>>16)&0xFF)/255.f;
+  const float dg=float((dst>>8)&0xFF)/255.f;
+  const float db=float(dst&0xFF)/255.f;
+  const float outA=a+da*(1.f-a);
+  const float outR=r*a+dr*(1.f-a);
+  const float outG=g*a+dg*(1.f-a);
+  const float outB=b*a+db*(1.f-a);
+  const uint32_t A=uint32_t(std::clamp(outA*255.f,0.f,255.f));
+  const uint32_t R=uint32_t(std::clamp(outR*255.f,0.f,255.f));
+  const uint32_t G=uint32_t(std::clamp(outG*255.f,0.f,255.f));
+  const uint32_t B=uint32_t(std::clamp(outB*255.f,0.f,255.f));
+  dst=(A<<24)|(R<<16)|(G<<8)|B;
+ };
+ auto drawTriangle=[&](float x0,float y0,float x1,float y1,float x2,float y2,float cr,float cg,float cb,float alpha){
+  if(alpha<=0.005f)return;
+  const float area=(x1-x0)*(y2-y0)-(y1-y0)*(x2-x0);
+  if(std::abs(area)<0.5f)return;
+  const float sign=area>0.f?1.f:-1.f;
+  const int minX=std::max(0,int(std::floor(std::min({x0,x1,x2}))));
+  const int maxX=std::min(w-1,int(std::ceil(std::max({x0,x1,x2}))));
+  const int minY=std::max(0,int(std::floor(std::min({y0,y1,y2}))));
+  const int maxY=std::min(h-1,int(std::ceil(std::max({y0,y1,y2}))));
+  if(minX>maxX||minY>maxY)return;
+  for(int py=minY;py<=maxY;++py){
+   const float fy=float(py)+0.5f;
+   for(int px=minX;px<=maxX;++px){
+    const float fx=float(px)+0.5f;
+    const float e0=((x1-x0)*(fy-y0)-(y1-y0)*(fx-x0))*sign;
+    const float e1=((x2-x1)*(fy-y1)-(y2-y1)*(fx-x1))*sign;
+    const float e2=((x0-x2)*(fy-y2)-(y0-y2)*(fx-x2))*sign;
+    if(e0>=0.f&&e1>=0.f&&e2>=0.f)blendPixel(px,py,cr,cg,cb,alpha);
+   }
+  }
+ };
+ auto drawSegment=[&](float x0,float y0,float x1,float y1,float rad,float cr,float cg,float cb,float alpha){
+  if(alpha<=0.01f)return;
+  const float pad=rad+1.5f;
+  const int minX=std::max(0,int(std::floor(std::min(x0,x1)-pad)));
+  const int maxX=std::min(w-1,int(std::ceil(std::max(x0,x1)+pad)));
+  const int minY=std::max(0,int(std::floor(std::min(y0,y1)-pad)));
+  const int maxY=std::min(h-1,int(std::ceil(std::max(y0,y1)+pad)));
+  if(minX>maxX||minY>maxY)return;
+  const float vx=x1-x0,vy=y1-y0;
+  const float lenSq=vx*vx+vy*vy;
+  for(int py=minY;py<=maxY;++py){
+   for(int px=minX;px<=maxX;++px){
+    const float fx=float(px)+0.5f-x0,fy=float(py)+0.5f-y0;
+    const float t=lenSq>1e-4f?std::clamp((fx*vx+fy*vy)/lenSq,0.f,1.f):0.f;
+    const float dx=fx-vx*t,dy=fy-vy*t;
+    const float dist=std::sqrt(dx*dx+dy*dy);
+    if(dist>=rad+1.1f)continue;
+    const float cov=std::clamp((rad+0.6f-dist)/1.2f,0.f,1.f);
+    blendPixel(px,py,cr,cg,cb,alpha*cov);
+   }
+  }
+ };
+ auto drawDot=[&](float cx,float cy,float rad,float cr,float cg,float cb,float alpha){
+  const float lim=rad+2.2f;
+  const int minX=std::max(0,int(std::floor(cx-lim)));
+  const int maxX=std::min(w-1,int(std::ceil(cx+lim)));
+  const int minY=std::max(0,int(std::floor(cy-lim)));
+  const int maxY=std::min(h-1,int(std::ceil(cy+lim)));
+  for(int py=minY;py<=maxY;++py){
+   for(int px=minX;px<=maxX;++px){
+    const float dx=float(px)+0.5f-cx,dy=float(py)+0.5f-cy;
+    const float d=std::sqrt(dx*dx+dy*dy);
+    if(d>rad+1.6f)continue;
+    if(d<=rad){
+     blendPixel(px,py,cr,cg,cb,alpha);
+    }else{
+     const float cov=std::clamp((rad+1.2f-d)/1.2f,0.f,1.f);
+     blendPixel(px,py,0.06f,0.09f,0.13f,alpha*0.75f*cov);
+    }
+   }
+  }
+ };
+ auto drawArrowHead=[&](float x0,float y0,float x1,float y1,float headLen,float headW,float cr,float cg,float cb,float alpha){
+  const float dx=x1-x0,dy=y1-y0,len=std::hypot(dx,dy);
+  if(len<5.f)return;
+  const float ux=dx/len,uy=dy/len;
+  const float px=-uy,py=ux;
+  const float bx=x1-ux*headLen,by=y1-uy*headLen;
+  drawTriangle(x1,y1,bx+px*headW,by+py*headW,bx-px*headW,by-py*headW,cr,cg,cb,alpha);
+  drawSegment(x1,y1,bx+px*headW,by+py*headW,1.1f,cr,cg,cb,alpha);
+  drawSegment(x1,y1,bx-px*headW,by-py*headW,1.1f,cr,cg,cb,alpha);
+ };
+
+ // Color theme: mint-cyan (single-foot sole plane) or sky-cyan (double-foot walls); shifts to amber-orange when actively preventing clipping.
+ const float fillR=preview.activeAlert?1.00f:(preview.isDouble?0.24f:0.16f);
+ const float fillG=preview.activeAlert?0.56f:(preview.isDouble?0.80f:0.92f);
+ const float fillB=preview.activeAlert?0.16f:(preview.isDouble?1.00f:0.78f);
+ const float fillA=preview.activeAlert?0.28f:(preview.isDouble?0.20f:0.24f);
+ const float edgeR=preview.activeAlert?1.00f:(preview.isDouble?0.42f:0.34f);
+ const float edgeG=preview.activeAlert?0.74f:(preview.isDouble?0.92f:1.00f);
+ const float edgeB=preview.activeAlert?0.28f:(preview.isDouble?1.00f:0.88f);
+
+ // 1) Translucent anti-clipping plane quad(s) + crisp outline
+ for(int q=0;q<preview.quadCount&&q<2;++q){
+  const auto& quad=preview.quads[q];
+  if(!quad[0].ok||!quad[1].ok||!quad[2].ok||!quad[3].ok)continue;
+  const float x0=toX(quad[0]),y0=toY(quad[0]);
+  const float x1=toX(quad[1]),y1=toY(quad[1]);
+  const float x2=toX(quad[2]),y2=toY(quad[2]);
+  const float x3=toX(quad[3]),y3=toY(quad[3]);
+  drawTriangle(x0,y0,x1,y1,x2,y2,fillR,fillG,fillB,fillA);
+  drawTriangle(x0,y0,x2,y2,x3,y3,fillR,fillG,fillB,fillA);
+  const float xs[4]{x0,x1,x2,x3},ys[4]{y0,y1,y2,y3};
+  for(int e=0;e<4;++e){
+   const int ne=(e+1)&3;
+   drawSegment(xs[e],ys[e],xs[ne],ys[ne],2.2f,0.05f,0.08f,0.12f,0.45f);
+   drawSegment(xs[e],ys[e],xs[ne],ys[ne],1.35f,edgeR,edgeG,edgeB,0.92f);
+  }
+ }
+
+ // 2) Grid lines & double-foot width crossbar
+ for(int g=0;g<preview.gridCount&&g<8;++g){
+  const auto& a=preview.grids[g][0];
+  const auto& b=preview.grids[g][1];
+  if(!a.ok||!b.ok)continue;
+  const bool isCrossbar=preview.isDouble&&(g==preview.gridCount-1);
+  if(isCrossbar){
+   drawSegment(toX(a),toY(a),toX(b),toY(b),2.2f,0.06f,0.08f,0.12f,0.50f);
+   drawSegment(toX(a),toY(a),toX(b),toY(b),1.3f,1.00f,0.88f,0.34f,0.90f);
+  }else{
+   drawSegment(toX(a),toY(a),toX(b),toY(b),0.9f,edgeR,edgeG,edgeB,0.46f);
+  }
+ }
+
+ // 3) Mode-specific guides
+ if(!preview.isDouble){
+  // Clearance stem from boneMid to anti-clipping plane center
+  if(preview.boneCenter.ok&&preview.center.ok){
+   const float bx=toX(preview.boneCenter),by=toY(preview.boneCenter);
+   const float cx=toX(preview.center),cy=toY(preview.center);
+   drawSegment(bx,by,cx,cy,2.4f,0.06f,0.08f,0.12f,0.55f);
+   drawSegment(bx,by,cx,cy,1.4f,1.00f,0.88f,0.34f,0.94f);
+   drawDot(bx,by,3.2f,1.00f,0.86f,0.32f,0.95f);
+  }
+  // Safe-side outward normal arrow (+soleOut)
+  if(preview.center.ok&&preview.arrowTip.ok){
+   const float cx=toX(preview.center),cy=toY(preview.center);
+   const float tx=toX(preview.arrowTip),ty=toY(preview.arrowTip);
+   drawSegment(cx,cy,tx,ty,2.8f,0.05f,0.08f,0.12f,0.55f);
+   drawSegment(cx,cy,tx,ty,1.8f,edgeR,edgeG,edgeB,0.98f);
+   drawArrowHead(cx,cy,tx,ty,11.f,5.2f,edgeR,edgeG,edgeB,0.98f);
+  }
+  if(preview.center.ok){
+   drawDot(toX(preview.center),toY(preview.center),4.2f,1.00f,1.00f,1.00f,0.98f);
+  }
+ }else{
+  // Glowing heel -> toe channel centerline axis
+  if(preview.axisStart.ok&&preview.axisEnd.ok){
+   const float ax0=toX(preview.axisStart),ay0=toY(preview.axisStart);
+   const float ax1=toX(preview.axisEnd),ay1=toY(preview.axisEnd);
+   drawSegment(ax0,ay0,ax1,ay1,3.2f,0.05f,0.09f,0.10f,0.58f);
+   drawSegment(ax0,ay0,ax1,ay1,2.0f,0.42f,1.00f,0.48f,0.96f);
+   drawDot(ax0,ay0,3.6f,0.42f,1.00f,0.48f,0.96f);
+   drawDot(ax1,ay1,3.6f,0.42f,1.00f,0.48f,0.96f);
+  }
+  if(preview.center.ok){
+   const float cx=toX(preview.center),cy=toY(preview.center);
+   drawDot(cx,cy,8.2f,0.42f,1.00f,0.48f,0.34f);
+   drawDot(cx,cy,5.4f,0.42f,1.00f,0.48f,0.88f);
+   drawDot(cx,cy,3.4f,1.00f,1.00f,1.00f,0.98f);
+  }
+ }
+
+ SetWindowLongPtrW(footPlaneWindow,GWLP_HWNDPARENT,reinterpret_cast<LONG_PTR>(owner));
+ POINT ptSrc{0,0};
+ POINT ptDst{origin.x,origin.y};
+ SIZE sz{w,h};
+ BLENDFUNCTION bf{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+ UpdateLayeredWindow(footPlaneWindow,nullptr,&ptDst,&sz,footPlaneMemDc,&ptSrc,0,&bf,ULW_ALPHA);
+ HWND insertAfter=(panelWnd&&IsWindowVisible(panelWnd))?panelWnd:HWND_TOP;
+ SetWindowPos(footPlaneWindow,insertAfter,origin.x,origin.y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+}
+void Tick(HWND window){if(closing||fileDialogOpen||popupMenuOpen){if(expressionGaugeWindow)ShowWindow(expressionGaugeWindow,SW_HIDE);if(attachmentMarkerWindow)ShowWindow(attachmentMarkerWindow,SW_HIDE);if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);if(footPlaneWindow)ShowWindow(footPlaneWindow,SW_HIDE);return;}if(readSnapshot)snapshot=readSnapshot();static ULONGLONG langCheck=0;const auto now=GetTickCount64();if(now>=langCheck){langCheck=now+1500;LoadLanguage();}HWND foreground=GetForegroundWindow();DWORD pid=0;GetWindowThreadProcessId(foreground,&pid);if(!editing&&pid==GetCurrentProcessId()&&foreground!=window&&GetAncestor(foreground,GA_ROOT)!=window){HWND root=GetAncestor(foreground,GA_ROOT);if(IsWindow(root)&&IsWindowVisible(root))owner=root;}
  bool down=((GetAsyncKeyState(VK_NUMPAD0)&0x8000)!=0)||(snapshot.noNumpadActive&&((GetAsyncKeyState('0')&0x8000)!=0));bool desired=expanded;if(ToggleOpen(down,pid==GetCurrentProcessId()&&owner,previousNum0,desired)){visible=true;SetExpanded(window,desired);}if(editing&&pid!=GetCurrentProcessId()&&!vrPanelOpen.load())SetExpanded(window,false);
  UpdateAttachmentMarkerWindow(pid);
  UpdateExpressionGauge(pid);
  RenderLiquidOverlayWindow(window);
  UpdateBonePreviewFocus();
  RenderBoneGizmoWindow(window);
+ RenderFootPlaneWindow(window);
  if(vrPanelOpen.load()){width=620;height=720;Build();InvalidateRect(window,nullptr,FALSE);return;}
- if(!visible||!owner||pid!=GetCurrentProcessId()||IsIconic(owner)){if(editing)SetExpanded(window,false);if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);ShowWindow(window,SW_HIDE);return;}RECT client{};POINT origin{};if(!GetClientRect(owner,&client)||!ClientToScreen(owner,&origin))return;height=expanded?std::max(180,std::min(800,int(client.bottom)-24)):44;width=expanded?std::max(260,std::min(620,int(client.right)-24)):std::max(96,std::min(180,int(client.right)-24));SetWindowLongPtrW(window,GWLP_HWNDPARENT,reinterpret_cast<LONG_PTR>(owner));int x=origin.x+std::clamp(int(client.right)-width-offsetX,0,std::max(0,int(client.right)-width)),y=origin.y+std::clamp(offsetY,0,std::max(0,int(client.bottom)-height));SetWindowPos(window,HWND_TOP,x,y,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);if(editing){ClipCursor(nullptr);if(!boneGizmoHoverActive.load())SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));}else if(boneGizmoEnabled&&snapshot.freeCameraEnabled&&((GetAsyncKeyState(VK_RBUTTON)&0x8000)==0)){ClipCursor(nullptr);}Build();if(pendingBoneJump.active){bool found=false;for(const auto& b:snapshot.bones){if(b.key==pendingBoneJump.key){found=true;break;}}if(found){ApplyBoneTreeExpansion(pendingBoneJump.key,pendingBoneJump.actor,pendingBoneJump.group);scroll=0;Build();TryScrollToBoneNode(pendingBoneJump.key);pendingBoneJump.active=false;}else if(--pendingBoneJump.ticksRemaining<=0){pendingBoneJump.active=false;}}UpdateBonePreviewFocus();InvalidateRect(window,nullptr,FALSE);}
+ if(!visible||!owner||pid!=GetCurrentProcessId()||IsIconic(owner)){if(editing)SetExpanded(window,false);if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);if(footPlaneWindow)ShowWindow(footPlaneWindow,SW_HIDE);ShowWindow(window,SW_HIDE);return;}RECT client{};POINT origin{};if(!GetClientRect(owner,&client)||!ClientToScreen(owner,&origin))return;height=expanded?std::max(180,std::min(800,int(client.bottom)-24)):44;width=expanded?std::max(260,std::min(620,int(client.right)-24)):std::max(96,std::min(180,int(client.right)-24));SetWindowLongPtrW(window,GWLP_HWNDPARENT,reinterpret_cast<LONG_PTR>(owner));int x=origin.x+std::clamp(int(client.right)-width-offsetX,0,std::max(0,int(client.right)-width)),y=origin.y+std::clamp(offsetY,0,std::max(0,int(client.bottom)-height));SetWindowPos(window,HWND_TOP,x,y,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);if(editing){ClipCursor(nullptr);if(!boneGizmoHoverActive.load())SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));}else if(boneGizmoEnabled&&snapshot.freeCameraEnabled&&((GetAsyncKeyState(VK_RBUTTON)&0x8000)==0)){ClipCursor(nullptr);}Build();if(pendingBoneJump.active){bool found=false;for(const auto& b:snapshot.bones){if(b.key==pendingBoneJump.key){found=true;break;}}if(found){ApplyBoneTreeExpansion(pendingBoneJump.key,pendingBoneJump.actor,pendingBoneJump.group);scroll=0;Build();TryScrollToBoneNode(pendingBoneJump.key);pendingBoneJump.active=false;}else if(--pendingBoneJump.ticksRemaining<=0){pendingBoneJump.active=false;}}UpdateBonePreviewFocus();InvalidateRect(window,nullptr,FALSE);}
 struct NumberEntry {SliderDrag drag;std::wstring label;float value;};
 INT_PTR CALLBACK NumberProc(HWND dialog,UINT msg,WPARAM w,LPARAM l){
  if(msg==WM_INITDIALOG){auto* entry=reinterpret_cast<NumberEntry*>(l);SetWindowLongPtrW(dialog,DWLP_USER,l);SetWindowTextW(dialog,entry->label.c_str());CreateWindowW(L"STATIC",T(L"輸入數值（可含負號與小數）："),WS_CHILD|WS_VISIBLE,12,10,300,22,dialog,nullptr,instance,nullptr);auto value=std::to_wstring(entry->value);auto input=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",value.c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,12,36,280,26,dialog,(HMENU)100,instance,nullptr);SendMessageW(input,EM_SETLIMITTEXT,48,0);CreateWindowW(L"BUTTON",T(L"保存"),WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,112,78,80,28,dialog,(HMENU)IDOK,instance,nullptr);CreateWindowW(L"BUTTON",T(L"取消"),WS_CHILD|WS_VISIBLE|WS_TABSTOP,212,78,80,28,dialog,(HMENU)IDCANCEL,instance,nullptr);SetFocus(input);SendMessageW(input,EM_SETSEL,0,-1);return FALSE;}
@@ -1359,11 +1968,11 @@ INT_PTR CALLBACK NumberProc(HWND dialog,UINT msg,WPARAM w,LPARAM l){
 }
 void EnterNumber(HWND window,int index){BeginTune(index,0);NumberEntry entry{sliderDrag,rows[index].label,sliderDrag.initial};sliderDrag.active=false;struct Template{DLGTEMPLATE dialog;WORD menu,klass,title;} layout{};layout.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME;layout.dialog.cx=210;layout.dialog.cy=80;fileDialogOpen=true;auto result=DialogBoxIndirectParamW(instance,&layout.dialog,window,NumberProc,reinterpret_cast<LPARAM>(&entry));fileDialogOpen=false;if(result==IDOK&&execute){auto command=entry.drag.command;command.value=entry.value;execute(command);}}
 void ChooseCameraHotkey(HWND window,int y){auto menu=CreatePopupMenu();if(!menu)return;for(int key=VK_F1;key<=VK_F12;++key){auto label=L"F"+std::to_wstring(key-VK_F1+1);AppendMenuW(menu,MF_STRING|(snapshot.freeCameraHotkey==key?MF_CHECKED:0),key,label.c_str());}for(int key='0';key<='Z';++key)if(FreeCamera::ValidHotkey(key)){std::wstring label(1,wchar_t(key));AppendMenuW(menu,MF_STRING|(key=='0'||key=='B'?MF_MENUBARBREAK:0)|(snapshot.freeCameraHotkey==key?MF_CHECKED:0),key,label.c_str());}POINT at{12,y+34};ClientToScreen(window,&at);auto key=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(key&&execute)execute({Action::FreeCameraHotkey,int(key)});}
-LRESULT CALLBACK Proc(HWND window,UINT msg,WPARAM w,LPARAM l){int x=GET_X_LPARAM(l),y=GET_Y_LPARAM(l);switch(msg){case WM_APP+10:{const bool open=w!=0;vrPanelOpen=open;vrSidebarHover=vrSidebarPressed=-1;if(open){visible=true;expanded=true;editing=true;width=620;height=720;ShowWindow(window,SW_SHOWNOACTIVATE);SetWindowPos(window,HWND_TOP,offsetX,offsetY,width+vrSidebarWidth,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);Build();InvalidateRect(window,nullptr,FALSE);}else{if(editing)SetExpanded(window,false);else expanded=false;Tick(window);}return 0;}case WM_APP+11:{if(!vrPanelOpen.load())return 0;VrPointerPacket pkt{};{std::lock_guard lock(vrPtrMutex);pkt=vrPtrPending;vrPtrPending.wheel=0;vrPtrDirty=false;}if(pkt.x<vrSidebarWidth){const int pad=6,avail=std::max(180,height-pad*2),slotH=std::max(1,avail/9);const int slot=std::clamp((pkt.y-pad)/slotH,0,8);vrSidebarHover=slot;hover=-1;if(pkt.down&&!pkt.prevDown){vrSidebarPressed=slot;}else if(!pkt.down&&pkt.prevDown){const int fire=(vrSidebarPressed>=0?vrSidebarPressed:slot);vrSidebarPressed=-1;if(fire>=0&&fire<9&&execute)execute({Action::Start,fire});}if(readSnapshot)snapshot=readSnapshot();Build();InvalidateRect(window,nullptr,FALSE);return 0;}vrSidebarHover=-1;pkt.x-=vrSidebarWidth;if(pkt.wheel!=0){scroll-=pkt.wheel/WHEEL_DELTA*68;Build();}hover=Hit(pkt.y);hoverX=pkt.x;hoverY=pkt.y;if(pkt.down&&!pkt.prevDown){if(pkt.y<44&&pkt.x<100){ChooseLanguage(window);}else if(pkt.y>=44){int i=Hit(pkt.y);pressed=i;if(i>=0&&rows[i].slider){const bool timeline=rows[i].action==Action::Seek||rows[i].action==Action::MainSeek||rows[i].action==Action::NativeFacialSeek;int side=StepButtonAt(rows[i],pkt.x);if(side&&!rows[i].disabled){StepTune(i,side);pressed=-1;}else{int inset=HasFineSteps(rows[i])?stepButtonRoom:0;if(pkt.x>=SliderStart(timeline,rows[i].depth)+inset-6&&pkt.x<=SliderEnd(timeline)-inset+6){dragField=i;BeginTune(i,pkt.x);Tune(i,pkt.x);}}}}}else if(pkt.down&&dragField>=0){Tune(dragField,pkt.x);}else if(!pkt.down&&pkt.prevDown){if(dragField>=0){dragField=-1;FinishTune();}else{int i=Hit(pkt.y);if(i<0)i=pressed;pressed=-1;if(i>=0&&i<int(rows.size())&&!rows[i].notice&&!rows[i].disabled&&!rows[i].slider){auto row=rows[i];if(row.action==Action::PairSelect){const auto bounds=PairListBounds();if(pkt.x<bounds.front()||pkt.x>=bounds.back())row.disabled=true;else{const int col=PairListColumn(pkt.x);if(col==0){if(pairExportSelected.contains(row.boneKey))pairExportSelected.erase(row.boneKey);else pairExportSelected.insert(row.boneKey);row.disabled=true;}else row.action=col==1?Action::PairSelect:col==2?Action::PairRename:Action::PairDelete;}}if(row.action==Action::ActorBar){const int col=ActorColumn(pkt.x);if(col!=1)row.action=col==2?Action::DraftTarget:snapshot.connected?Action::Scan:Action::Connect;}if(row.paired&&pkt.x>=width/2){if(!row.rightDisabled){row.action=row.rightAction;row.index=row.rightIndex;}else row.disabled=true;}else if(row.paired&&row.leftDisabled){row.disabled=true;}if(!row.disabled){if(row.action==Action::PairExportSelectAll){for(const auto& pid:snapshot.pairedIds)pairExportSelected.insert(pid);Build();}else if(row.action==Action::PairExportClearAll){pairExportSelected.clear();Build();}else if(row.action==Action::Page){for(const auto& tab:PageTabs(row.y))if(pkt.x>=tab.left&&pkt.x<=tab.right&&pkt.y>=tab.top&&pkt.y<=tab.bottom){page=tab.id;if(page==3&&execute)execute({Action::ExternalGet});scroll=0;Build();break;}}else if(row.action==Action::NativeFacialCharacter){HMENU menu=CreatePopupMenu();for(size_t n=0;n<snapshot.nativeFacialCharacters.size();++n){const auto& ch=snapshot.nativeFacialCharacters[n];auto label=EaiLanguage::Translate(Wide(ch.name))+L" ("+std::to_wstring(ch.count)+L")";AppendMenuW(menu,MF_STRING|(ch.id==snapshot.nativeFacialCharacter?MF_CHECKED:0),n+1,label.c_str());}POINT at{16,row.y+32};ClientToScreen(window,&at);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=snapshot.nativeFacialCharacters.size()&&execute)execute({Action::NativeFacialCharacter,0,0,snapshot.nativeFacialCharacters[chosen-1].id});}else if(row.action==Action::NativeFacialClip){HMENU menu=CreatePopupMenu();for(size_t n=0;n<snapshot.nativeFacialClips.size();++n){const auto& cl=snapshot.nativeFacialClips[n];auto label=Wide(cl.name);AppendMenuW(menu,MF_STRING|(cl.id==snapshot.nativeFacialClipId?MF_CHECKED:0),n+1,label.c_str());}POINT at{16,row.y+32};ClientToScreen(window,&at);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=snapshot.nativeFacialClips.size()&&execute)execute({Action::NativeFacialClip,0,0,snapshot.nativeFacialClips[chosen-1].id});}else if(row.action==Action::VrRenderMode){ChooseExpressionOption(window,row.y,Action::VrRenderMode,snapshot.vrRenderMode,{L"同步成對立體（交替眼）",L"快速交替眼（高幀率）",L"單眼 6DoF 頭追（零閃爍）",L"真同幀雙眼立體（推薦預設）"});}else if(row.action==Action::VrAnchorMode){ChooseExpressionOption(window,row.y,Action::VrAnchorMode,snapshot.vrAnchorMode,{L"跟隨相機（第三人稱）",L"第一人稱（角色頭部）",L"自由觀賞（自由相機預設）"});}else if(row.action==Action::VrUiMode){ChooseExpressionOption(window,row.y,Action::VrUiMode,snapshot.vrUiMode,{L"原畫面直通",L"隱藏遊戲 UI（純淨觀賞）"});}else if(row.action==Action::VrSquareRes){ChooseExpressionOption(window,row.y,Action::VrSquareRes,snapshot.vrSquareRes,{L"維持原視窗",L"1440×1440 方形高畫質",L"1800×1800 方形高清晰",L"2160×2160 方形極致"});}else if(row.action==Action::VoiceSelect){ChooseExpressionOption(window,row.y,Action::VoiceSelect,snapshot.voice,{L"關閉",L"少女",L"御姐"});}else if(row.action==Action::ControlledVisibility){ChooseExpressionOption(window,row.y,Action::ControlledVisibility,snapshot.controlledVisibility,{L"主控全部顯示",L"主控頭部隱藏",L"主控僅陰莖顯示",L"主控不顯示"});}else if(row.action==Action::BoneGizmoToggle){boneGizmoEnabled=!boneGizmoEnabled;if(boneGizmoEnabled){if(snapshot.bones.empty()&&execute)execute({Action::BoneScan});}else{boneGizmoHoverActive=false;boneGizmoHoverKey.clear();boneGizmoLastFrame={};pendingBoneJump.active=false;if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);}UpdateBonePreviewFocus();Build();}else if(!row.group.empty()){groups[row.group]=!groups[row.group];if(row.group.starts_with("fullNode")&&row.group.size()>8&&groups[row.group]){lastFocusedBoneKey=row.group.substr(8);lastFocusedBoneField=-1;}UpdateBonePreviewFocus();Build();}else if(execute){execute({row.action,row.index,row.value,row.boneKey});}}}}}if(readSnapshot)snapshot=readSnapshot();Build();InvalidateRect(window,nullptr,FALSE);return 0;}case WM_APP+14:if(!owner){modalError=T(L"請先回遊戲，再選擇 FBX");return 0;}SetExpanded(window,true);FileDialog(window,w?Action::ImportControlledFbx:Action::ImportFbx);SetExpanded(window,false);Tick(window);return 0;case WM_APP+16:SetExpanded(window,true);page=0;groups["sectionImport"]=true;BlenderFolderDialog(window);Tick(window);return 0;case WM_APP+18:{SetExpanded(window,true);std::string webIds;bool webFiltered=false;if(w){std::lock_guard lock(pairPickerMutex);webIds=std::move(pendingWebPairExportIds);webFiltered=pendingWebPairExportFiltered;pendingWebPairExportIds.clear();pendingWebPairExportFiltered=false;}FileDialog(window,w?Action::PairExport:Action::PairImport,webFiltered?1:0,webIds);Tick(window);return 0;}case WM_APP+17:SetExpanded(window,true);FileDialog(window,w?Action::MainExportAnimation:Action::ExportAnimation);Tick(window);return 0;case WM_MOUSELEAVE:hover=-1;hoverX=-1;hoverY=-1;UpdateBonePreviewFocus();InvalidateRect(window,nullptr,FALSE);return 0;case WM_MOUSEACTIVATE:return editing?MA_ACTIVATE:MA_NOACTIVATE;case WM_KEYDOWN:if(w==VK_ESCAPE&&editing){SetExpanded(window,false);Tick(window);}return 0;case WM_ERASEBKGND:return 1;case WM_PAINT:Paint(window);return 0;case WM_TIMER:if(w==2){RenderLiquidOverlayWindow(window);return 0;}if(w==3){RenderBoneGizmoWindow(window);return 0;}Tick(window);return 0;case WM_MOUSEMOVE:if(animationDrag>=0){int i=Hit(y);dropAnimation=i>=0&&rows[i].action==Action::ReorderAnimation?rows[i].index:-1;modalError=dropAnimation>=0?T(L"放開拖至第 ")+std::to_wstring(dropAnimation+1)+T(L" 個位置"):T(L"拖曳動畫列表調整順序");}else if(dragField>=0){Tune(dragField,x);UpdateBonePreviewFocus();InvalidateRect(window,nullptr,FALSE);}else if(dragging){POINT at{};GetCursorPos(&at);if(std::abs(at.x-dragFrom.x)+std::abs(at.y-dragFrom.y)>2)headerMoved=true;offsetX-=at.x-dragFrom.x;offsetY+=at.y-dragFrom.y;dragFrom=at;Tick(window);}else{hover=Hit(y);hoverX=x;hoverY=y;UpdateBonePreviewFocus();TRACKMOUSEEVENT tracking{sizeof(tracking),TME_LEAVE,window,0};TrackMouseEvent(&tracking);InvalidateRect(window,nullptr,FALSE);}return 0;case WM_LBUTTONDOWN:mouseCaptured=true;if(y<44&&x<100){mouseCaptured=false;if(editing){ChooseLanguage(window);return 0;}SetExpanded(window,true);ChooseLanguage(window);return 0;}if(y<44){dragging=true;GetCursorPos(&dragFrom);headerMoved=false;}else{int i=Hit(y);pressed=i;if(i>=0&&rows[i].action==Action::ReorderAnimation&&x<width-90){animationDrag=rows[i].index;dropAnimation=animationDrag;}if(i>=0&&rows[i].slider){const bool timeline=rows[i].action==Action::Seek||rows[i].action==Action::MainSeek||rows[i].action==Action::NativeFacialSeek;int side=StepButtonAt(rows[i],x);
+LRESULT CALLBACK Proc(HWND window,UINT msg,WPARAM w,LPARAM l){int x=GET_X_LPARAM(l),y=GET_Y_LPARAM(l);switch(msg){case WM_APP+10:{const bool open=w!=0;vrPanelOpen=open;vrSidebarHover=vrSidebarPressed=-1;if(open){visible=true;expanded=true;editing=true;width=620;height=720;ShowWindow(window,SW_SHOWNOACTIVATE);SetWindowPos(window,HWND_TOP,offsetX,offsetY,width+vrSidebarWidth,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);Build();InvalidateRect(window,nullptr,FALSE);}else{if(editing)SetExpanded(window,false);else expanded=false;Tick(window);}return 0;}case WM_APP+11:{if(!vrPanelOpen.load())return 0;VrPointerPacket pkt{};{std::lock_guard lock(vrPtrMutex);pkt=vrPtrPending;vrPtrPending.wheel=0;vrPtrDirty=false;}if(pkt.x<vrSidebarWidth){const int pad=6,avail=std::max(180,height-pad*2),slotH=std::max(1,avail/9);const int slot=std::clamp((pkt.y-pad)/slotH,0,8);vrSidebarHover=slot;hover=-1;if(pkt.down&&!pkt.prevDown){vrSidebarPressed=slot;}else if(!pkt.down&&pkt.prevDown){const int fire=(vrSidebarPressed>=0?vrSidebarPressed:slot);vrSidebarPressed=-1;if(fire>=0&&fire<9&&execute)execute({Action::Start,fire});}if(readSnapshot)snapshot=readSnapshot();Build();InvalidateRect(window,nullptr,FALSE);return 0;}vrSidebarHover=-1;pkt.x-=vrSidebarWidth;if(pkt.wheel!=0){scroll-=pkt.wheel/WHEEL_DELTA*68;Build();}if(pkt.down&&UpdateScrollbarDrag(pkt.y))Build();const bool overBar=ScrollbarHit(pkt.x,pkt.y);scrollbarHover=overBar;hover=overBar?-1:Hit(pkt.y);hoverX=overBar?-1:pkt.x;hoverY=overBar?-1:pkt.y;if(pkt.down&&!pkt.prevDown){if(overBar){BeginScrollbarPress(pkt.x,pkt.y);Build();}else if(pkt.y<44&&pkt.x<100){ChooseLanguage(window);}else if(pkt.y>=44){int i=Hit(pkt.y);pressed=i;if(i>=0&&rows[i].slider){const bool timeline=rows[i].action==Action::Seek||rows[i].action==Action::MainSeek||rows[i].action==Action::NativeFacialSeek;int side=StepButtonAt(rows[i],pkt.x);if(side&&!rows[i].disabled){StepTune(i,side);pressed=-1;}else{int inset=HasFineSteps(rows[i])?stepButtonRoom:0;if(pkt.x>=SliderStart(timeline,rows[i].depth)+inset-6&&pkt.x<=SliderEnd(timeline)-inset+6){dragField=i;BeginTune(i,pkt.x);Tune(i,pkt.x);}}}}}else if(pkt.down&&dragField>=0){Tune(dragField,pkt.x);}else if(!pkt.down&&pkt.prevDown){if(scrollDragging){EndScrollbarDrag();}else if(dragField>=0){dragField=-1;FinishTune();}else{int i=Hit(pkt.y);if(i<0)i=pressed;pressed=-1;if(i>=0&&i<int(rows.size())&&!rows[i].notice&&!rows[i].disabled&&!rows[i].slider){auto row=rows[i];if(row.action==Action::PairSelect){const auto bounds=PairListBounds();if(pkt.x<bounds.front()||pkt.x>=bounds.back())row.disabled=true;else{const int col=PairListColumn(pkt.x);if(col==0){if(pairExportSelected.contains(row.boneKey))pairExportSelected.erase(row.boneKey);else pairExportSelected.insert(row.boneKey);row.disabled=true;}else row.action=col==1?Action::PairSelect:col==2?Action::PairRename:Action::PairDelete;}}if(row.action==Action::ActorBar){const int col=ActorColumn(pkt.x);if(col!=1)row.action=col==2?Action::DraftTarget:snapshot.connected?Action::Scan:Action::Connect;}if(row.paired&&pkt.x>=width/2){if(!row.rightDisabled){row.action=row.rightAction;row.index=row.rightIndex;}else row.disabled=true;}else if(row.paired&&row.leftDisabled){row.disabled=true;}if(!row.disabled){if(row.action==Action::PairExportSelectAll){for(const auto& pid:snapshot.pairedIds)pairExportSelected.insert(pid);Build();}else if(row.action==Action::PairExportClearAll){pairExportSelected.clear();Build();}else if(row.action==Action::Page){for(const auto& tab:PageTabs(row.y))if(pkt.x>=tab.left&&pkt.x<=tab.right&&pkt.y>=tab.top&&pkt.y<=tab.bottom){page=tab.id;if(page==3&&execute)execute({Action::ExternalGet});scroll=0;Build();break;}}else if(row.action==Action::NativeFacialCharacter){HMENU menu=CreatePopupMenu();for(size_t n=0;n<snapshot.nativeFacialCharacters.size();++n){const auto& ch=snapshot.nativeFacialCharacters[n];auto label=EaiLanguage::Translate(Wide(ch.name))+L" ("+std::to_wstring(ch.count)+L")";AppendMenuW(menu,MF_STRING|(ch.id==snapshot.nativeFacialCharacter?MF_CHECKED:0),n+1,label.c_str());}POINT at{16,row.y+32};ClientToScreen(window,&at);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=snapshot.nativeFacialCharacters.size()&&execute)execute({Action::NativeFacialCharacter,0,0,snapshot.nativeFacialCharacters[chosen-1].id});}else if(row.action==Action::NativeFacialClip){HMENU menu=CreatePopupMenu();for(size_t n=0;n<snapshot.nativeFacialClips.size();++n){const auto& cl=snapshot.nativeFacialClips[n];auto label=Wide(cl.name);AppendMenuW(menu,MF_STRING|(cl.id==snapshot.nativeFacialClipId?MF_CHECKED:0),n+1,label.c_str());}POINT at{16,row.y+32};ClientToScreen(window,&at);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=snapshot.nativeFacialClips.size()&&execute)execute({Action::NativeFacialClip,0,0,snapshot.nativeFacialClips[chosen-1].id});}else if(row.action==Action::VrRenderMode){ChooseExpressionOption(window,row.y,Action::VrRenderMode,snapshot.vrRenderMode,{L"同步成對立體（交替眼）",L"快速交替眼（高幀率）",L"單眼 6DoF 頭追（零閃爍）",L"真同幀雙眼立體（推薦預設）"});}else if(row.action==Action::VrAnchorMode){ChooseExpressionOption(window,row.y,Action::VrAnchorMode,snapshot.vrAnchorMode,{L"跟隨相機（第三人稱）",L"第一人稱（角色頭部）",L"自由觀賞（自由相機預設）"});}else if(row.action==Action::VrUiMode){ChooseExpressionOption(window,row.y,Action::VrUiMode,snapshot.vrUiMode,{L"原畫面直通",L"隱藏遊戲 UI（純淨觀賞）"});}else if(row.action==Action::VrSquareRes){ChooseExpressionOption(window,row.y,Action::VrSquareRes,snapshot.vrSquareRes,{L"維持原視窗",L"1440×1440 方形高畫質",L"1800×1800 方形高清晰",L"2160×2160 方形極致"});}else if(row.action==Action::VoiceSelect){ChooseExpressionOption(window,row.y,Action::VoiceSelect,snapshot.voice,{L"關閉",L"少女",L"御姐"});}else if(row.action==Action::ClimaxTriggerMode){ChooseExpressionOption(window,row.y,Action::ClimaxTriggerMode,snapshot.climaxTriggerMode,{L"自動累積高潮",L"使用動畫點位高潮"},width/2);}else if(row.action==Action::ControlledVisibility){ChooseExpressionOption(window,row.y,Action::ControlledVisibility,snapshot.controlledVisibility,{L"主控全部顯示",L"主控頭部隱藏",L"主控僅陰莖顯示",L"主控不顯示"});}else if(row.action==Action::BoneGizmoToggle){boneGizmoEnabled=!boneGizmoEnabled;if(boneGizmoEnabled){if(snapshot.bones.empty()&&execute)execute({Action::BoneScan});}else{CancelBoneGizmoDragIfActive();boneGizmoHoverActive=false;boneGizmoHoverKey.clear();boneGizmoLastFrame={};pendingBoneJump.active=false;if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);}UpdateBonePreviewFocus();Build();}else if(!row.group.empty()){groups[row.group]=!groups[row.group];if(row.group.starts_with("fullNode")&&row.group.size()>8&&groups[row.group]){lastFocusedBoneKey=row.group.substr(8);lastFocusedBoneField=-1;}UpdateBonePreviewFocus();Build();}else if(execute){execute({row.action,row.index,row.value,row.boneKey});}}}}}if(readSnapshot)snapshot=readSnapshot();Build();InvalidateRect(window,nullptr,FALSE);return 0;}case WM_APP+14:if(!owner){modalError=T(L"請先回遊戲，再選擇 FBX");return 0;}SetExpanded(window,true);FileDialog(window,w?Action::ImportControlledFbx:Action::ImportFbx);SetExpanded(window,false);Tick(window);return 0;case WM_APP+16:SetExpanded(window,true);page=0;groups["sectionImport"]=true;BlenderFolderDialog(window);Tick(window);return 0;case WM_APP+18:{SetExpanded(window,true);std::string webIds;bool webFiltered=false;if(w){std::lock_guard lock(pairPickerMutex);webIds=std::move(pendingWebPairExportIds);webFiltered=pendingWebPairExportFiltered;pendingWebPairExportIds.clear();pendingWebPairExportFiltered=false;}FileDialog(window,w?Action::PairExport:Action::PairImport,webFiltered?1:0,webIds);Tick(window);return 0;}case WM_APP+17:SetExpanded(window,true);FileDialog(window,w?Action::MainExportAnimation:Action::ExportAnimation);Tick(window);return 0;case WM_MOUSELEAVE:hover=-1;hoverX=-1;hoverY=-1;scrollbarHover=false;UpdateBonePreviewFocus();InvalidateRect(window,nullptr,FALSE);return 0;case WM_MOUSEACTIVATE:return editing?MA_ACTIVATE:MA_NOACTIVATE;case WM_KEYDOWN:if(w==VK_ESCAPE&&editing){SetExpanded(window,false);Tick(window);}else if(editing&&boneGizmoEnabled&&!fileDialogOpen&&!(l&(1<<30))&&(GetKeyState(VK_CONTROL)&0x8000)==0&&(GetKeyState(VK_MENU)&0x8000)==0&&(GetKeyState(VK_SHIFT)&0x8000)==0){if(w=='X'||w=='Y'||w=='Z'){hover=-1;SelectBoneGizmoAxis(w=='X'?0:w=='Y'?1:2,false);Tick(window);}else if(w==VK_TAB||w==VK_ADD){hover=-1;SelectBoneGizmoMode(boneGizmoMode,true);Tick(window);}}return 0;case WM_ERASEBKGND:return 1;case WM_PAINT:Paint(window);return 0;case WM_TIMER:if(w==2){RenderLiquidOverlayWindow(window);return 0;}if(w==3){RenderBoneGizmoWindow(window);return 0;}if(w==4){RenderFootPlaneWindow(window);return 0;}Tick(window);return 0;case WM_MOUSEMOVE:if(UpdateScrollbarDrag(y)){Build();InvalidateRect(window,nullptr,FALSE);return 0;}if(animationDrag>=0){int i=Hit(y);dropAnimation=i>=0&&rows[i].action==Action::ReorderAnimation?rows[i].index:-1;modalError=dropAnimation>=0?T(L"放開拖至第 ")+std::to_wstring(dropAnimation+1)+T(L" 個位置"):T(L"拖曳動畫列表調整順序");}else if(dragField>=0){Tune(dragField,x);UpdateBonePreviewFocus();InvalidateRect(window,nullptr,FALSE);}else if(dragging){POINT at{};GetCursorPos(&at);if(std::abs(at.x-dragFrom.x)+std::abs(at.y-dragFrom.y)>2)headerMoved=true;offsetX-=at.x-dragFrom.x;offsetY+=at.y-dragFrom.y;dragFrom=at;Tick(window);}else{const bool overBar=ScrollbarHit(x,y);scrollbarHover=overBar;hover=overBar?-1:Hit(y);hoverX=overBar?-1:x;hoverY=overBar?-1:y;UpdateBonePreviewFocus();TRACKMOUSEEVENT tracking{sizeof(tracking),TME_LEAVE,window,0};TrackMouseEvent(&tracking);InvalidateRect(window,nullptr,FALSE);}return 0;case WM_LBUTTONDOWN:mouseCaptured=true;if(BeginScrollbarPress(x,y)){pressed=-1;hover=-1;hoverX=-1;hoverY=-1;SetCapture(window);Build();InvalidateRect(window,nullptr,FALSE);return 0;}if(y<44&&x<100){mouseCaptured=false;if(editing){ChooseLanguage(window);return 0;}SetExpanded(window,true);ChooseLanguage(window);return 0;}if(y<44){dragging=true;GetCursorPos(&dragFrom);headerMoved=false;}else{int i=Hit(y);pressed=i;if(i>=0&&rows[i].action==Action::ReorderAnimation&&x<width-90){animationDrag=rows[i].index;dropAnimation=animationDrag;}if(i>=0&&rows[i].slider){const bool timeline=rows[i].action==Action::Seek||rows[i].action==Action::MainSeek||rows[i].action==Action::NativeFacialSeek;int side=StepButtonAt(rows[i],x);
  if(side&&!rows[i].disabled){StepTune(i,side);pressed=-1;SetCapture(window);InvalidateRect(window,nullptr,FALSE);return 0;}
  int inset=HasFineSteps(rows[i])?stepButtonRoom:0;
- if(x>=SliderStart(timeline,rows[i].depth)+inset-6&&x<=SliderEnd(timeline)-inset+6){dragField=i;BeginTune(i,x);Tune(i,x);}}}SetCapture(window);return 0;case WM_LBUTTONUP:{int dragged=animationDrag,dropped=dropAnimation;animationDrag=dropAnimation=-1;mouseCaptured=false;bool wasDrag=dragging;dragging=false;dragField=-1;FinishTune();ReleaseCapture();if(dragged>=0){if(dropped>=0&&dragged!=dropped&&dragged<int(snapshot.animations.size()))execute({Action::ReorderAnimation,dropped,0,snapshot.animations[dragged].substr(5)});modalError.clear();Tick(window);return 0;}if(y<44){if(wasDrag&&!headerMoved){SetExpanded(window,!expanded);Tick(window);}return 0;}int i=Hit(y);if(i<0||i!=pressed||rows[i].notice||rows[i].disabled)return 0;if(rows[i].slider){if(x>=width-72&&(rows[i].action==Action::BoneValue||rows[i].action==Action::Grip||rows[i].action==Action::ExpressionStudioTune||rows[i].action==Action::HandBreastTuning)){EnterNumber(window,i);if(rows[i].action==Action::HandBreastTuning&&execute)execute({Action::SaveSound});}Tick(window);return 0;}auto row=rows[i];if(row.action==Action::PairSelect){const auto bounds=PairListBounds();if(x<bounds.front()||x>=bounds.back())return 0;const int column=PairListColumn(x);if(column==0){if(pairExportSelected.contains(row.boneKey))pairExportSelected.erase(row.boneKey);else pairExportSelected.insert(row.boneKey);Build();InvalidateRect(window,nullptr,FALSE);return 0;}row.action=column==1?Action::PairSelect:column==2?Action::PairRename:Action::PairDelete;}if(row.action==Action::ActorBar){const int column=ActorColumn(x);if(column==1)return 0;row.action=column==2?Action::DraftTarget:snapshot.connected?Action::Scan:Action::Connect;}if(row.paired&&((x<width/2&&row.leftDisabled)||(x>=width/2&&row.rightDisabled)))return 0;if(row.paired&&x>=width/2){row.action=row.rightAction;row.index=row.rightIndex;}if(row.action==Action::Page){for(const auto& tab:PageTabs(row.y))if(x>=tab.left&&x<=tab.right&&y>=tab.top&&y<=tab.bottom){page=tab.id;if(page==3&&execute)execute({Action::ExternalGet});scroll=0;Build();break;}}else if(row.action==Action::NativeFacialCharacter){HMENU menu=CreatePopupMenu();for(size_t n=0;n<snapshot.nativeFacialCharacters.size();++n){const auto& ch=snapshot.nativeFacialCharacters[n];auto label=EaiLanguage::Translate(Wide(ch.name))+L" ("+std::to_wstring(ch.count)+L")";AppendMenuW(menu,MF_STRING|(ch.id==snapshot.nativeFacialCharacter?MF_CHECKED:0),n+1,label.c_str());}POINT at{16,row.y+32};ClientToScreen(window,&at);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=snapshot.nativeFacialCharacters.size()&&execute)execute({Action::NativeFacialCharacter,0,0,snapshot.nativeFacialCharacters[chosen-1].id});}else if(row.action==Action::NativeFacialClip){HMENU menu=CreatePopupMenu();for(size_t n=0;n<snapshot.nativeFacialClips.size();++n){const auto& cl=snapshot.nativeFacialClips[n];auto label=Wide(cl.name);AppendMenuW(menu,MF_STRING|(cl.id==snapshot.nativeFacialClipId?MF_CHECKED:0),n+1,label.c_str());}POINT at{16,row.y+32};ClientToScreen(window,&at);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=snapshot.nativeFacialClips.size()&&execute)execute({Action::NativeFacialClip,0,0,snapshot.nativeFacialClips[chosen-1].id});}else if(row.action==Action::VoiceSelect){ChooseExpressionOption(window,row.y,Action::VoiceSelect,snapshot.voice,{L"關閉",L"少女",L"御姐"});}else if(row.action==Action::ControlledVisibility){ChooseExpressionOption(window,row.y,Action::ControlledVisibility,snapshot.controlledVisibility,{L"主控全部顯示",L"主控頭部隱藏",L"主控僅陰莖顯示",L"主控不顯示"});}else if(row.action==Action::ExpressionGaze){ChooseExpressionOption(window,row.y,Action::ExpressionGaze,snapshot.expression.gazeMode,{L"正常",L"翻白眼",L"鬥雞眼",L"阿黑顏（翻白＋鬥雞）",L"迷離（微垂眼）"});}else if(row.action==Action::ExpressionTremor){ChooseExpressionOption(window,row.y,Action::ExpressionTremor,snapshot.expression.tremorMode,{L"關閉",L"自動（高潮時）",L"常開"});}else if(row.action==Action::ExpressionBrows){ChooseExpressionOption(window,row.y,Action::ExpressionBrows,snapshot.expression.browsMode,{L"關閉",L"自動（隨眼神）",L"常開"});}else if(row.action==Action::ExpressionMouth){ChooseExpressionOption(window,row.y,Action::ExpressionMouth,snapshot.expression.mouthMode,{L"關閉",L"微張呼吸",L"高潮張嘴"});}else if(row.action==Action::ExpressionTongue){ChooseExpressionOption(window,row.y,Action::ExpressionTongue,snapshot.expression.tongueMode,{L"關閉",L"自動（高潮張嘴時）",L"常開"});}else if(row.action==Action::ExpressionBlush){ChooseExpressionOption(window,row.y,Action::ExpressionBlush,snapshot.expression.blushMode,{L"關閉",L"微紅",L"潮紅"});}else if(row.action==Action::ExpressionBlushIndex){constexpr std::array<const wchar_t*,3> names{L"臉紅",L"噁心",L"害羞"};constexpr std::array<int,3> values{0,1,3};const int effIdx=AhegaoExpression::EffectiveBlushChannel(snapshot.expression);const int cur=effIdx==1?1:(effIdx==3?2:0);auto menu=CreatePopupMenu();if(menu){for(size_t k=0;k<names.size();++k)AppendMenuW(menu,MF_STRING|(int(k)==cur?MF_CHECKED:0),k+1,T(names[k]));POINT point{16,row.y+32};ClientToScreen(window,&point);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=values.size()&&execute)execute({Action::ExpressionBlushIndex,values[chosen-1]});}}else if(row.action==Action::ExpressionClimaxPreset){ChooseExpressionOption(window,row.y,Action::ExpressionClimaxPreset,snapshot.expression.climaxPreset,{L"無（預設高潮）",L"羞憤忍耐",L"嬌羞愉悅",L"迷離沉淪"});}else if(row.action==Action::ExpressionStudioSlot){ChooseExpressionOption(window,row.y,Action::ExpressionStudioSlot,std::clamp(snapshot.expressionStudio.activeSlot,0,AhegaoExpression::StudioSlotCount-1),{L"1-1 羞憤忍耐 · 階段 1",L"1-2 羞憤忍耐 · 階段 2",L"1-3 羞憤忍耐 · 階段 3",L"2-1 嬌羞愉悅 · 階段 1",L"2-2 嬌羞愉悅 · 階段 2",L"2-3 嬌羞愉悅 · 階段 3",L"3-1 迷離沉淪 · 階段 1",L"3-2 迷離沉淪 · 階段 2",L"3-3 迷離沉淪 · 階段 3"});}else if(row.action==Action::ExpressionStudioSlotBlushChannel){constexpr std::array<const wchar_t*,3> names{L"臉紅",L"噁心",L"害羞"};constexpr std::array<int,3> values{0,1,3};const int sIdx=std::clamp(snapshot.expressionStudio.activeSlot,0,AhegaoExpression::StudioSlotCount-1);const int effIdx=AhegaoExpression::NormalizeBlushChannel(snapshot.expressionStudio.slots[static_cast<size_t>(sIdx)].blushChannel);const int cur=effIdx==1?1:(effIdx==3?2:0);auto menu=CreatePopupMenu();if(menu){for(size_t k=0;k<names.size();++k)AppendMenuW(menu,MF_STRING|(int(k)==cur?MF_CHECKED:0),k+1,T(names[k]));POINT point{16,row.y+32};ClientToScreen(window,&point);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=values.size()&&execute)execute({Action::ExpressionStudioSlotBlushChannel,values[chosen-1]});}}else if(row.action==Action::ExpressionStudioExport){FileDialog(window,Action::ExpressionStudioExport);}else if(row.action==Action::ExpressionPresetStage){constexpr std::array<const wchar_t*,3> names{L"階段 1（前段）",L"階段 2（中段）",L"階段 3（高潮）"};const int cur=std::clamp(snapshot.expression.presetStage,1,3)-1;auto menu=CreatePopupMenu();if(menu){for(size_t k=0;k<names.size();++k)AppendMenuW(menu,MF_STRING|(int(k)==cur?MF_CHECKED:0),k+1,T(names[k]));POINT point{16,row.y+32};ClientToScreen(window,&point);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=names.size()&&execute)execute({Action::ExpressionPresetStage,int(chosen)});}}else if(row.action==Action::PairRename){auto it=std::find(snapshot.pairedIds.begin(),snapshot.pairedIds.end(),row.boneKey);if(it!=snapshot.pairedIds.end())RenamePair(window,row.boneKey,Wide(snapshot.pairedNames[it-snapshot.pairedIds.begin()]));}else if(row.action==Action::PairDelete){if(execute&&MessageBoxW(window,T(L"刪除此配對動畫？對應的快捷鍵會清除。"),T(L"刪除配對動畫"),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES)execute({row.action,0,0,row.boneKey});}else if(row.action==Action::DraftTarget||row.action==Action::PairAssign){const auto& choices=row.action==Action::DraftTarget?snapshot.targets:snapshot.pairedIds;HMENU menu=CreatePopupMenu();for(size_t n=0;n<choices.size();++n){auto label=row.action==Action::DraftTarget?EaiLanguage::Translate(Wide(CharacterNames::Name(choices[n]))):Wide(snapshot.pairedNames[n]);if(row.action==Action::DraftTarget&&n<snapshot.targetHasSavedParams.size()&&snapshot.targetHasSavedParams[n])label+=L"*";AppendMenuW(menu,MF_STRING,n+1,label.c_str());}POINT at{row.action==Action::DraftTarget?8+2*(width-16)/3:12,row.y+34};ClientToScreen(window,&at);auto choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(choice&&choice<=choices.size())execute({row.action,row.index,0,choices[choice-1]});}else if(row.action==Action::SpawnCharacterSelect){HMENU menu=CreatePopupMenu();for(int n=0;n<int(snapshot.spawnCharacters.size());++n){auto label=EaiLanguage::Translate(Wide(CharacterNames::Name(snapshot.spawnCharacters[n])));AppendMenuW(menu,MF_STRING,n+1,label.c_str());}POINT at{12,row.y+34};ClientToScreen(window,&at);auto choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(choice&&choice<=snapshot.spawnCharacters.size())execute({Action::SpawnCharacterSelect,0,0,snapshot.spawnCharacters[choice-1]});}else if(row.action==Action::BreastCharacter){HMENU menu=CreatePopupMenu();for(int n=0;n<int(snapshot.breastCharacters.size());++n){auto label=EaiLanguage::Translate(Wide(CharacterNames::Name(snapshot.breastCharacters[n])));AppendMenuW(menu,MF_STRING,n+1,label.c_str());}POINT at{12,row.y+34};ClientToScreen(window,&at);auto choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(choice&&choice<=snapshot.breastCharacters.size())execute({Action::BreastCharacter,0,0,snapshot.breastCharacters[choice-1]});}else if(row.action==Action::VrRenderMode){ChooseExpressionOption(window,row.y,Action::VrRenderMode,snapshot.vrRenderMode,{L"同步成對立體（交替眼）",L"快速交替眼（高幀率）",L"單眼 6DoF 頭追（零閃爍）",L"真同幀雙眼立體（推薦預設）"});}else if(row.action==Action::VrAnchorMode){ChooseExpressionOption(window,row.y,Action::VrAnchorMode,snapshot.vrAnchorMode,{L"跟隨相機（第三人稱）",L"第一人稱（角色頭部）",L"自由觀賞（自由相機預設）"});}else if(row.action==Action::VrUiMode){ChooseExpressionOption(window,row.y,Action::VrUiMode,snapshot.vrUiMode,{L"原畫面直通",L"隱藏遊戲 UI（純淨觀賞）"});}else if(row.action==Action::VrSquareRes){ChooseExpressionOption(window,row.y,Action::VrSquareRes,snapshot.vrSquareRes,{L"維持原視窗",L"1440×1440 方形高畫質",L"1800×1800 方形高清晰",L"2160×2160 方形極致"});}else if(row.action==Action::FreeCameraToggle){if(execute){if(snapshot.connected&&!snapshot.freeCameraEnabled)SetExpanded(window,false);execute({row.action});}}else if(row.action==Action::FreeCameraHotkey){ChooseCameraHotkey(window,row.y);}else if(row.action==Action::BlenderFolder){BlenderFolderDialog(window);}else if((row.action==Action::SliceSave||row.action==Action::MainSliceSave)){SaveSlice(window,row.action);}else if((row.action==Action::DraftMotion||row.action==Action::ControlledMotion)){ChooseMotion(window,row.y,row.action==Action::ControlledMotion);}else if((row.action==Action::SupportMode||row.action==Action::MainSupportMode)){ChooseSupport(window,row.y,row.action==Action::MainSupportMode);}else if(row.action==Action::FbxAction){ChooseManagerPreset(window,row.y);}else if(row.action==Action::Capture&&!snapshot.prepared){modalError=T(L"請先準備匯出");}else if(row.action==Action::ReorderAnimation){if(row.index>=0&&row.index<int(snapshot.animations.size())){if(MessageBoxW(window,T(L"刪除此動畫？引用它的插槽會保留並標示動畫缺失。"),T(L"刪除動畫"),MB_YESNO|MB_ICONQUESTION)==IDYES)execute({Action::DeleteAnimation,0,0,snapshot.animations[row.index].substr(5)});}}else if(row.action==Action::BoneGizmoToggle){boneGizmoEnabled=!boneGizmoEnabled;if(boneGizmoEnabled){if(snapshot.bones.empty()&&execute)execute({Action::BoneScan});}else{boneGizmoHoverActive=false;boneGizmoHoverKey.clear();boneGizmoLastFrame={};pendingBoneJump.active=false;if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);}UpdateBonePreviewFocus();Build();}else if(!row.group.empty()){groups[row.group]=!groups[row.group];if(row.group.starts_with("fullNode")&&row.group.size()>8&&groups[row.group]){lastFocusedBoneKey=row.group.substr(8);lastFocusedBoneField=-1;}if(row.group=="attachmentSettings"&&groups[row.group]&&execute)execute({Action::AttachmentGet});UpdateBonePreviewFocus();Build();}else if(row.action==Action::Save&&row.index==-1){selected=(selected+1)%9;Build();}else if(row.action==Action::PairExportSelectAll){for(const auto& pid:snapshot.pairedIds)pairExportSelected.insert(pid);Build();}else if(row.action==Action::PairExportClearAll){pairExportSelected.clear();Build();}else if(row.action==Action::PairExport){FileDialog(window,Action::PairExport,1,SelectedPairExportCsv());}else if(row.action==Action::PairImport||row.action==Action::Import||row.action==Action::ImportSetting||(row.action==Action::ImportFbx||row.action==Action::ImportControlledFbx)||(row.action==Action::ExportAnimation||row.action==Action::MainExportAnimation))FileDialog(window,row.action,row.index);else if(execute){execute({row.action,row.index,row.value,row.boneKey});}Tick(window);return 0;}case WM_CAPTURECHANGED:animationDrag=dropAnimation=-1;mouseCaptured=false;dragField=-1;FinishTune();dragging=false;return 0;case WM_MOUSEWHEEL:scroll-=GET_WHEEL_DELTA_WPARAM(w)/WHEEL_DELTA*68;Build();InvalidateRect(window,nullptr,FALSE);return 0;case WM_CLOSE:if(editing)SetExpanded(window,false);DestroyWindow(window);return 0;case WM_DESTROY:panel=nullptr;PostQuitMessage(0);return 0;}return DefWindowProcW(window,msg,w,l);}
-DWORD WINAPI Run(void*){LoadLanguage();MSG warm{};PeekMessageW(&warm,nullptr,0,0,PM_NOREMOVE);GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&Run),reinterpret_cast<HMODULE*>(&instance));WNDCLASSEXW cls{sizeof(cls)};cls.hInstance=instance;cls.lpfnWndProc=Proc;cls.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));cls.lpszClassName=L"Endfield.Interaction.Panel";RegisterClassExW(&cls);font=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Microsoft JhengHei UI");titleFont=CreateFontW(-23,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Microsoft JhengHei UI");noteFont=CreateFontW(-13,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Microsoft JhengHei UI");HWND window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,cls.lpszClassName,L"Endfield Interaction",WS_POPUP,0,0,width,44,nullptr,nullptr,instance,nullptr);panel=window;if(!window){DeleteObject(font);DeleteObject(titleFont);DeleteObject(noteFont);return 1;}SetTimer(window,1,100,nullptr);MSG msg{};while(!closing&&GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(editing)SetExpanded(window,false);if(IsWindow(window))DestroyWindow(window);if(font)DeleteObject(font);font=nullptr;if(titleFont)DeleteObject(titleFont);if(noteFont)DeleteObject(noteFont);titleFont=noteFont=nullptr;if(expressionGaugeWindow){DestroyWindow(expressionGaugeWindow);expressionGaugeWindow=nullptr;}if(attachmentMarkerWindow){DestroyWindow(attachmentMarkerWindow);attachmentMarkerWindow=nullptr;}if(liquidOverlayWindow){DestroyWindow(liquidOverlayWindow);liquidOverlayWindow=nullptr;}FreeLiquidOverlaySurface();if(boneGizmoWindow){DestroyWindow(boneGizmoWindow);boneGizmoWindow=nullptr;}FreeBoneGizmoSurface();UnregisterClassW(boneGizmoClass,instance);UnregisterClassW(liquidClass,instance);UnregisterClassW(markerClass,instance);UnregisterClassW(cls.lpszClassName,instance);return 0;}
+ if(x>=SliderStart(timeline,rows[i].depth)+inset-6&&x<=SliderEnd(timeline)-inset+6){dragField=i;BeginTune(i,x);Tune(i,x);}}}SetCapture(window);return 0;case WM_LBUTTONUP:{if(scrollDragging){UpdateScrollbarDrag(y);EndScrollbarDrag();mouseCaptured=false;ReleaseCapture();Build();InvalidateRect(window,nullptr,FALSE);return 0;}int dragged=animationDrag,dropped=dropAnimation;animationDrag=dropAnimation=-1;mouseCaptured=false;bool wasDrag=dragging;dragging=false;dragField=-1;FinishTune();ReleaseCapture();if(dragged>=0){if(dropped>=0&&dragged!=dropped&&dragged<int(snapshot.animations.size()))execute({Action::ReorderAnimation,dropped,0,snapshot.animations[dragged].substr(5)});modalError.clear();Tick(window);return 0;}if(y<44){if(wasDrag&&!headerMoved){SetExpanded(window,!expanded);Tick(window);}return 0;}int i=Hit(y);if(i<0||i!=pressed||rows[i].notice||rows[i].disabled)return 0;if(rows[i].slider){if(x>=width-72&&(rows[i].action==Action::BoneValue||rows[i].action==Action::Grip||rows[i].action==Action::ExpressionStudioTune||rows[i].action==Action::HandBreastTuning||rows[i].action==Action::AttachmentTuning||rows[i].action==Action::FootClearance||rows[i].action==Action::FootRotation||rows[i].action==Action::FootDoubleOffset)){EnterNumber(window,i);if(rows[i].action==Action::HandBreastTuning&&execute)execute({Action::SaveSound});}Tick(window);return 0;}auto row=rows[i];if(row.action==Action::PairSelect){const auto bounds=PairListBounds();if(x<bounds.front()||x>=bounds.back())return 0;const int column=PairListColumn(x);if(column==0){if(pairExportSelected.contains(row.boneKey))pairExportSelected.erase(row.boneKey);else pairExportSelected.insert(row.boneKey);Build();InvalidateRect(window,nullptr,FALSE);return 0;}row.action=column==1?Action::PairSelect:column==2?Action::PairRename:Action::PairDelete;}if(row.action==Action::ActorBar){const int column=ActorColumn(x);if(column==1)return 0;row.action=column==2?Action::DraftTarget:snapshot.connected?Action::Scan:Action::Connect;}if(row.paired&&((x<width/2&&row.leftDisabled)||(x>=width/2&&row.rightDisabled)))return 0;if(row.paired&&x>=width/2){row.action=row.rightAction;row.index=row.rightIndex;}if(row.action==Action::Page){for(const auto& tab:PageTabs(row.y))if(x>=tab.left&&x<=tab.right&&y>=tab.top&&y<=tab.bottom){page=tab.id;if(page==3&&execute)execute({Action::ExternalGet});scroll=0;Build();break;}}else if(row.action==Action::NativeFacialCharacter){HMENU menu=CreatePopupMenu();for(size_t n=0;n<snapshot.nativeFacialCharacters.size();++n){const auto& ch=snapshot.nativeFacialCharacters[n];auto label=EaiLanguage::Translate(Wide(ch.name))+L" ("+std::to_wstring(ch.count)+L")";AppendMenuW(menu,MF_STRING|(ch.id==snapshot.nativeFacialCharacter?MF_CHECKED:0),n+1,label.c_str());}POINT at{16,row.y+32};ClientToScreen(window,&at);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=snapshot.nativeFacialCharacters.size()&&execute)execute({Action::NativeFacialCharacter,0,0,snapshot.nativeFacialCharacters[chosen-1].id});}else if(row.action==Action::NativeFacialClip){HMENU menu=CreatePopupMenu();for(size_t n=0;n<snapshot.nativeFacialClips.size();++n){const auto& cl=snapshot.nativeFacialClips[n];auto label=Wide(cl.name);AppendMenuW(menu,MF_STRING|(cl.id==snapshot.nativeFacialClipId?MF_CHECKED:0),n+1,label.c_str());}POINT at{16,row.y+32};ClientToScreen(window,&at);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=snapshot.nativeFacialClips.size()&&execute)execute({Action::NativeFacialClip,0,0,snapshot.nativeFacialClips[chosen-1].id});}else if(row.action==Action::VoiceSelect){ChooseExpressionOption(window,row.y,Action::VoiceSelect,snapshot.voice,{L"關閉",L"少女",L"御姐"});}else if(row.action==Action::ClimaxTriggerMode){ChooseExpressionOption(window,row.y,Action::ClimaxTriggerMode,snapshot.climaxTriggerMode,{L"自動累積高潮",L"使用動畫點位高潮"},width/2);}else if(row.action==Action::ControlledVisibility){ChooseExpressionOption(window,row.y,Action::ControlledVisibility,snapshot.controlledVisibility,{L"主控全部顯示",L"主控頭部隱藏",L"主控僅陰莖顯示",L"主控不顯示"});}else if(row.action==Action::ExpressionGaze){ChooseExpressionOption(window,row.y,Action::ExpressionGaze,snapshot.expression.gazeMode,{L"正常",L"翻白眼",L"鬥雞眼",L"阿黑顏（翻白＋鬥雞）",L"迷離（微垂眼）"});}else if(row.action==Action::ExpressionTremor){ChooseExpressionOption(window,row.y,Action::ExpressionTremor,snapshot.expression.tremorMode,{L"關閉",L"自動（高潮時）",L"常開"});}else if(row.action==Action::ExpressionBrows){ChooseExpressionOption(window,row.y,Action::ExpressionBrows,snapshot.expression.browsMode,{L"關閉",L"自動（隨眼神）",L"常開"});}else if(row.action==Action::ExpressionMouth){ChooseExpressionOption(window,row.y,Action::ExpressionMouth,snapshot.expression.mouthMode,{L"關閉",L"微張呼吸",L"高潮張嘴"});}else if(row.action==Action::ExpressionTongue){ChooseExpressionOption(window,row.y,Action::ExpressionTongue,snapshot.expression.tongueMode,{L"關閉",L"自動（高潮張嘴時）",L"常開"});}else if(row.action==Action::ExpressionBlush){ChooseExpressionOption(window,row.y,Action::ExpressionBlush,snapshot.expression.blushMode,{L"關閉",L"微紅",L"潮紅"});}else if(row.action==Action::ExpressionBlushIndex){constexpr std::array<const wchar_t*,3> names{L"臉紅",L"噁心",L"害羞"};constexpr std::array<int,3> values{0,1,3};const int effIdx=AhegaoExpression::EffectiveBlushChannel(snapshot.expression);const int cur=effIdx==1?1:(effIdx==3?2:0);auto menu=CreatePopupMenu();if(menu){for(size_t k=0;k<names.size();++k)AppendMenuW(menu,MF_STRING|(int(k)==cur?MF_CHECKED:0),k+1,T(names[k]));POINT point{16,row.y+32};ClientToScreen(window,&point);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=values.size()&&execute)execute({Action::ExpressionBlushIndex,values[chosen-1]});}}else if(row.action==Action::ExpressionClimaxPreset){ChooseExpressionOption(window,row.y,Action::ExpressionClimaxPreset,snapshot.expression.climaxPreset,{L"無（預設高潮）",L"羞憤忍耐",L"嬌羞愉悅",L"迷離沉淪"});}else if(row.action==Action::ExpressionStudioSlot){ChooseExpressionOption(window,row.y,Action::ExpressionStudioSlot,std::clamp(snapshot.expressionStudio.activeSlot,0,AhegaoExpression::StudioSlotCount-1),{L"1-1 羞憤忍耐 · 階段 1",L"1-2 羞憤忍耐 · 階段 2",L"1-3 羞憤忍耐 · 階段 3",L"2-1 嬌羞愉悅 · 階段 1",L"2-2 嬌羞愉悅 · 階段 2",L"2-3 嬌羞愉悅 · 階段 3",L"3-1 迷離沉淪 · 階段 1",L"3-2 迷離沉淪 · 階段 2",L"3-3 迷離沉淪 · 階段 3"});}else if(row.action==Action::ExpressionStudioSlotBlushChannel){constexpr std::array<const wchar_t*,3> names{L"臉紅",L"噁心",L"害羞"};constexpr std::array<int,3> values{0,1,3};const int sIdx=std::clamp(snapshot.expressionStudio.activeSlot,0,AhegaoExpression::StudioSlotCount-1);const int effIdx=AhegaoExpression::NormalizeBlushChannel(snapshot.expressionStudio.slots[static_cast<size_t>(sIdx)].blushChannel);const int cur=effIdx==1?1:(effIdx==3?2:0);auto menu=CreatePopupMenu();if(menu){for(size_t k=0;k<names.size();++k)AppendMenuW(menu,MF_STRING|(int(k)==cur?MF_CHECKED:0),k+1,T(names[k]));POINT point{16,row.y+32};ClientToScreen(window,&point);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=values.size()&&execute)execute({Action::ExpressionStudioSlotBlushChannel,values[chosen-1]});}}else if(row.action==Action::ExpressionStudioExport){FileDialog(window,Action::ExpressionStudioExport);}else if(row.action==Action::ExpressionPresetStage){constexpr std::array<const wchar_t*,3> names{L"階段 1（前段）",L"階段 2（中段）",L"階段 3（高潮）"};const int cur=std::clamp(snapshot.expression.presetStage,1,3)-1;auto menu=CreatePopupMenu();if(menu){for(size_t k=0;k<names.size();++k)AppendMenuW(menu,MF_STRING|(int(k)==cur?MF_CHECKED:0),k+1,T(names[k]));POINT point{16,row.y+32};ClientToScreen(window,&point);auto chosen=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,window,nullptr);DestroyMenu(menu);if(chosen&&chosen<=names.size()&&execute)execute({Action::ExpressionPresetStage,int(chosen)});}}else if(row.action==Action::PairRename){auto it=std::find(snapshot.pairedIds.begin(),snapshot.pairedIds.end(),row.boneKey);if(it!=snapshot.pairedIds.end())RenamePair(window,row.boneKey,Wide(snapshot.pairedNames[it-snapshot.pairedIds.begin()]));}else if(row.action==Action::PairDelete){if(execute&&MessageBoxW(window,T(L"刪除此配對動畫？對應的快捷鍵會清除。"),T(L"刪除配對動畫"),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES)execute({row.action,0,0,row.boneKey});}else if(row.action==Action::DraftTarget||row.action==Action::PairAssign){const auto& choices=row.action==Action::DraftTarget?snapshot.targets:snapshot.pairedIds;HMENU menu=CreatePopupMenu();for(size_t n=0;n<choices.size();++n){auto label=row.action==Action::DraftTarget?EaiLanguage::Translate(Wide(CharacterNames::Name(choices[n]))):Wide(snapshot.pairedNames[n]);if(row.action==Action::DraftTarget&&n<snapshot.targetHasSavedParams.size()&&snapshot.targetHasSavedParams[n])label+=L"*";AppendMenuW(menu,MF_STRING,n+1,label.c_str());}POINT at{row.action==Action::DraftTarget?8+2*(width-16)/3:12,row.y+34};ClientToScreen(window,&at);auto choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(choice&&choice<=choices.size())execute({row.action,row.index,0,choices[choice-1]});}else if(row.action==Action::SpawnCharacterSelect){HMENU menu=CreatePopupMenu();for(int n=0;n<int(snapshot.spawnCharacters.size());++n){auto label=EaiLanguage::Translate(Wide(CharacterNames::Name(snapshot.spawnCharacters[n])));AppendMenuW(menu,MF_STRING,n+1,label.c_str());}POINT at{12,row.y+34};ClientToScreen(window,&at);auto choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(choice&&choice<=snapshot.spawnCharacters.size())execute({Action::SpawnCharacterSelect,0,0,snapshot.spawnCharacters[choice-1]});}else if(row.action==Action::BreastCharacter){HMENU menu=CreatePopupMenu();for(int n=0;n<int(snapshot.breastCharacters.size());++n){auto label=EaiLanguage::Translate(Wide(CharacterNames::Name(snapshot.breastCharacters[n])));AppendMenuW(menu,MF_STRING,n+1,label.c_str());}POINT at{12,row.y+34};ClientToScreen(window,&at);auto choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,at.x,at.y,window,nullptr);DestroyMenu(menu);if(choice&&choice<=snapshot.breastCharacters.size())execute({Action::BreastCharacter,0,0,snapshot.breastCharacters[choice-1]});}else if(row.action==Action::VrRenderMode){ChooseExpressionOption(window,row.y,Action::VrRenderMode,snapshot.vrRenderMode,{L"同步成對立體（交替眼）",L"快速交替眼（高幀率）",L"單眼 6DoF 頭追（零閃爍）",L"真同幀雙眼立體（推薦預設）"});}else if(row.action==Action::VrAnchorMode){ChooseExpressionOption(window,row.y,Action::VrAnchorMode,snapshot.vrAnchorMode,{L"跟隨相機（第三人稱）",L"第一人稱（角色頭部）",L"自由觀賞（自由相機預設）"});}else if(row.action==Action::VrUiMode){ChooseExpressionOption(window,row.y,Action::VrUiMode,snapshot.vrUiMode,{L"原畫面直通",L"隱藏遊戲 UI（純淨觀賞）"});}else if(row.action==Action::VrSquareRes){ChooseExpressionOption(window,row.y,Action::VrSquareRes,snapshot.vrSquareRes,{L"維持原視窗",L"1440×1440 方形高畫質",L"1800×1800 方形高清晰",L"2160×2160 方形極致"});}else if(row.action==Action::FreeCameraToggle){if(execute){if(snapshot.connected&&!snapshot.freeCameraEnabled)SetExpanded(window,false);execute({row.action});}}else if(row.action==Action::FreeCameraHotkey){ChooseCameraHotkey(window,row.y);}else if(row.action==Action::BlenderFolder){BlenderFolderDialog(window);}else if((row.action==Action::SliceSave||row.action==Action::MainSliceSave)){SaveSlice(window,row.action);}else if((row.action==Action::DraftMotion||row.action==Action::ControlledMotion)){ChooseMotion(window,row.y,row.action==Action::ControlledMotion);}else if((row.action==Action::SupportMode||row.action==Action::MainSupportMode)){ChooseSupport(window,row.y,row.action==Action::MainSupportMode);}else if(row.action==Action::FbxAction){ChooseManagerPreset(window,row.y);}else if(row.action==Action::Capture&&!snapshot.prepared){modalError=T(L"請先準備匯出");}else if(row.action==Action::ReorderAnimation){if(row.index>=0&&row.index<int(snapshot.animations.size())){if(MessageBoxW(window,T(L"刪除此動畫？引用它的插槽會保留並標示動畫缺失。"),T(L"刪除動畫"),MB_YESNO|MB_ICONQUESTION)==IDYES)execute({Action::DeleteAnimation,0,0,snapshot.animations[row.index].substr(5)});}}else if(row.action==Action::BoneGizmoToggle){boneGizmoEnabled=!boneGizmoEnabled;if(boneGizmoEnabled){if(snapshot.bones.empty()&&execute)execute({Action::BoneScan});}else{CancelBoneGizmoDragIfActive();boneGizmoHoverActive=false;boneGizmoHoverKey.clear();boneGizmoLastFrame={};pendingBoneJump.active=false;if(boneGizmoWindow)ShowWindow(boneGizmoWindow,SW_HIDE);}UpdateBonePreviewFocus();Build();}else if(!row.group.empty()){groups[row.group]=!groups[row.group];if(row.group.starts_with("fullNode")&&row.group.size()>8&&groups[row.group]){lastFocusedBoneKey=row.group.substr(8);lastFocusedBoneField=-1;}if(row.group=="attachmentSettings"&&groups[row.group]&&execute)execute({Action::AttachmentGet});UpdateBonePreviewFocus();Build();}else if(row.action==Action::Save&&row.index==-1){selected=(selected+1)%9;Build();}else if(row.action==Action::PairExportSelectAll){for(const auto& pid:snapshot.pairedIds)pairExportSelected.insert(pid);Build();}else if(row.action==Action::PairExportClearAll){pairExportSelected.clear();Build();}else if(row.action==Action::PairExport){FileDialog(window,Action::PairExport,1,SelectedPairExportCsv());}else if(row.action==Action::PairImport||row.action==Action::Import||row.action==Action::ImportSetting||(row.action==Action::ImportFbx||row.action==Action::ImportControlledFbx)||(row.action==Action::ExportAnimation||row.action==Action::MainExportAnimation))FileDialog(window,row.action,row.index);else if(execute){execute({row.action,row.index,row.value,row.boneKey});}Tick(window);return 0;}case WM_CAPTURECHANGED:EndScrollbarDrag();scrollbarHover=false;animationDrag=dropAnimation=-1;mouseCaptured=false;dragField=-1;FinishTune();dragging=false;return 0;case WM_MOUSEWHEEL:scroll-=GET_WHEEL_DELTA_WPARAM(w)/WHEEL_DELTA*68;Build();InvalidateRect(window,nullptr,FALSE);return 0;case WM_CLOSE:if(editing)SetExpanded(window,false);DestroyWindow(window);return 0;case WM_DESTROY:panel=nullptr;PostQuitMessage(0);return 0;}return DefWindowProcW(window,msg,w,l);}
+DWORD WINAPI Run(void*){LoadLanguage();MSG warm{};PeekMessageW(&warm,nullptr,0,0,PM_NOREMOVE);GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&Run),reinterpret_cast<HMODULE*>(&instance));WNDCLASSEXW cls{sizeof(cls)};cls.hInstance=instance;cls.lpfnWndProc=Proc;cls.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));cls.lpszClassName=L"Endfield.Interaction.Panel";RegisterClassExW(&cls);font=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Microsoft JhengHei UI");titleFont=CreateFontW(-23,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Microsoft JhengHei UI");noteFont=CreateFontW(-13,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Microsoft JhengHei UI");HWND window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,cls.lpszClassName,L"Endfield Interaction",WS_POPUP,0,0,width,44,nullptr,nullptr,instance,nullptr);panel=window;if(!window){DeleteObject(font);DeleteObject(titleFont);DeleteObject(noteFont);return 1;}SetTimer(window,1,100,nullptr);MSG msg{};while(!closing&&GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(editing)SetExpanded(window,false);if(IsWindow(window))DestroyWindow(window);if(font)DeleteObject(font);font=nullptr;if(titleFont)DeleteObject(titleFont);if(noteFont)DeleteObject(noteFont);titleFont=noteFont=nullptr;if(expressionGaugeWindow){DestroyWindow(expressionGaugeWindow);expressionGaugeWindow=nullptr;}if(attachmentMarkerWindow){DestroyWindow(attachmentMarkerWindow);attachmentMarkerWindow=nullptr;}if(liquidOverlayWindow){DestroyWindow(liquidOverlayWindow);liquidOverlayWindow=nullptr;}FreeLiquidOverlaySurface();if(boneGizmoWindow){DestroyWindow(boneGizmoWindow);boneGizmoWindow=nullptr;}FreeBoneGizmoSurface();if(footPlaneWindow){DestroyWindow(footPlaneWindow);footPlaneWindow=nullptr;}FreeFootPlaneSurface();UnregisterClassW(footPlaneClass,instance);UnregisterClassW(boneGizmoClass,instance);UnregisterClassW(liquidClass,instance);UnregisterClassW(markerClass,instance);UnregisterClassW(cls.lpszClassName,instance);return 0;}
 }
 bool RequestPairPicker(bool save,const std::string& selectedIds,bool filtered){if(save){std::lock_guard lock(pairPickerMutex);pendingWebPairExportIds=selectedIds;pendingWebPairExportFiltered=filtered;}auto window=panel.load();return window&&PostMessageW(window,WM_APP+18,save,0)!=FALSE;}
 bool RequestBlenderPicker(){auto window=panel.load();return window&&PostMessageW(window,WM_APP+16,0,0)!=FALSE;}
@@ -1433,6 +2042,23 @@ void ClearBoneGizmo(){
  }
  boneGizmoHasData=false;
  boneGizmoDirty=true;
+}
+void UpdateFootPlanePreview(const MouthContact::FootPlanePreview& preview){
+ {
+  std::lock_guard lock(footPlaneMutex);
+  footPlanePending=preview;
+ }
+ footPlaneHasData=preview.valid;
+ footPlaneDirty=true;
+}
+void ClearFootPlanePreview(){
+ if(!footPlaneHasData.load())return;
+ {
+  std::lock_guard lock(footPlaneMutex);
+  footPlanePending={};
+ }
+ footPlaneHasData=false;
+ footPlaneDirty=true;
 }
 }
 

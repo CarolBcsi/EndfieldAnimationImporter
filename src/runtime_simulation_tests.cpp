@@ -664,12 +664,213 @@ StopPose("scene B restore",true);Check(pins==0&&owners.empty()&&PoseMath::SamePo
    Presets::Json legacyFourRow={{"target","pelvis"},{"volume",80},{"offsets_cm",{{0,0,0},{1,2,3},{0,0,0},{0,0,0}}}};
    auto parsedLegacy=Presets::Attachments::Read(legacyFourRow);
    Check(parsedLegacy&&parsedLegacy->target==MouthContact::Attachment::Pelvis&&parsedLegacy->offsets[1][2]==3&&
-         parsedLegacy->offsets[4][0]==0&&parsedLegacy->offsets[4][2]==0,
-         "legacy 4-row attachment JSON loads cleanly with zeroed chest offset");
-   Presets::Json chestFiveRow={{"target","chest"},{"volume",90},{"offsets_cm",{{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0.5f,-1.0f,1.5f}}}};
+         parsedLegacy->offsets[4][0]==0&&parsedLegacy->offsets[4][2]==0&&
+         !parsedLegacy->handTouchPartner&&!parsedLegacy->handTouchControlled&&
+         std::abs(parsedLegacy->handPalmPosPct-85.f)<1e-4f&&parsedLegacy->handOffsetCm[0]==0.f&&
+         parsedLegacy->handOffsetCm[1]==0.f&&parsedLegacy->handOffsetCm[2]==0.f,
+         "legacy 4-row attachment JSON loads cleanly with zeroed chest offset and default hand-breast settings");
+   Presets::Json chestFiveRow={{"target","chest"},{"volume",90},{"offsets_cm",{{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0.5f,-1.0f,1.5f}}},
+    {"hand_touch_partner",true},{"hand_touch_controlled",true},{"hand_palm_pos",112.f},{"hand_offset_cm",{1.5f,-2.2f,3.1f}}};
    auto parsedChest=Presets::Attachments::Read(chestFiveRow);
-   Check(parsedChest&&parsedChest->target==MouthContact::Attachment::Chest&&std::abs(parsedChest->offsets[4][2]-1.5f)<1e-4f,
-         "new 5-row chest attachment JSON round-trips cleanly");
+   Check(parsedChest&&parsedChest->target==MouthContact::Attachment::Chest&&std::abs(parsedChest->offsets[4][2]-1.5f)<1e-4f&&
+         parsedChest->handTouchPartner&&parsedChest->handTouchControlled&&
+         std::abs(parsedChest->handPalmPosPct-112.f)<1e-4f&&std::abs(parsedChest->handOffsetCm[0]-1.5f)<1e-4f&&
+         std::abs(parsedChest->handOffsetCm[1]+2.2f)<1e-4f&&std::abs(parsedChest->handOffsetCm[2]-3.1f)<1e-4f,
+         "new 5-row chest + hand-breast attachment JSON round-trips cleanly");
+   // Verify per-character-pair hand-breast settings persist independently per partner & apply live.
+   PairedAnimations::Library hbLib;
+   Presets::Entry hbA=first;
+   hbA.ryuAttachment=Presets::Attachments{};
+   hbA.ryuAttachment->target=MouthContact::Attachment::Chest;
+   hbA.ryuAttachment->handTouchPartner=true;hbA.ryuAttachment->handTouchControlled=false;
+   hbA.ryuAttachment->handPalmPosPct=105.f;hbA.ryuAttachment->handOffsetCm={1.2f,-0.8f,2.0f};
+   const auto hbPairId=hbLib.Create(hbA,"HandBreast Pair");
+   Presets::Entry hbB=second;
+   hbB.ryuAttachment=Presets::Attachments{};
+   hbB.ryuAttachment->target=MouthContact::Attachment::Off;
+   hbB.ryuAttachment->handTouchPartner=false;hbB.ryuAttachment->handTouchControlled=true;
+   hbB.ryuAttachment->handPalmPosPct=62.f;hbB.ryuAttachment->handOffsetCm={-1.5f,0.7f,-0.9f};
+   Check(hbLib.Add(hbPairId,hbB),"add second partner variant with distinct hand-breast settings");
+   PairedAnimations::Library hbReloaded;
+   Check(hbReloaded.Read(hbLib.Encode()),"paired library encodes/decodes per-partner hand-breast settings");
+   Presets::Entry resA{},resB{};
+   Check(hbReloaded.Resolve(hbPairId,hbA.controlled,hbA.target,false,resA)&&
+         hbReloaded.Resolve(hbPairId,hbB.controlled,hbB.target,false,resB),
+         "resolve both partner variants independently");
+   attachmentUsesRyu=true;
+   ApplyAttachmentEntry(resA);
+   Check(breast.handTouchPartner&&!breast.handTouchControlled&&std::abs(breast.handPalmPosPct-105.f)<1e-4f&&
+         std::abs(breast.handOffsetCm[0]-1.2f)<1e-4f&&std::abs(breast.handOffsetCm[2]-2.0f)<1e-4f,
+         "applying partner A entry loads partner A hand-breast settings");
+   ApplyAttachmentEntry(resB);
+   Check(!breast.handTouchPartner&&breast.handTouchControlled&&std::abs(breast.handPalmPosPct-62.f)<1e-4f&&
+         std::abs(breast.handOffsetCm[0]+1.5f)<1e-4f&&std::abs(breast.handOffsetCm[1]-0.7f)<1e-4f,
+         "switching to partner B entry loads partner B hand-breast settings");
+   workflow.draft=resA;activePreset=-1;
+   EditHandBreastToggle(false,true);SetHandBreastPalmPos(120.f);SetHandBreastOffset(1,2.5f);
+   Check(workflow.draft.ryuAttachment->handTouchControlled&&std::abs(workflow.draft.ryuAttachment->handPalmPosPct-120.f)<1e-4f&&
+         std::abs(workflow.draft.ryuAttachment->handOffsetCm[1]-2.5f)<1e-4f&&
+         breast.handTouchControlled&&std::abs(breast.handPalmPosPct-120.f)<1e-4f,
+         "editing hand-breast updates current pair draft and live breast state");
+   ResetDraftAttachment();
+   Check(!workflow.draft.ryuAttachment->handTouchPartner&&!workflow.draft.ryuAttachment->handTouchControlled&&
+         std::abs(workflow.draft.ryuAttachment->handPalmPosPct-85.f)<1e-4f&&
+         workflow.draft.ryuAttachment->handOffsetCm[1]==0.f&&!breast.handTouchPartner&&!breast.handTouchControlled,
+         "ResetDraftAttachment clears per-pair hand-breast toggles and offsets");
+   // Verify FootAnchor (auto facing soles vs flat stepping), SolveFootContact (zero-penetration sole plane +
+   // 2-point double-foot channel + ankle spread), ArmpitAnchor, and per-character-pair persistence.
+   {
+    PoseMath::Vector3 fAnchor{};
+    MouthContact::AttachmentAxes fAxes{};
+    bool isDouble=false;int fSide=0;
+    // Two soles facing each other (left calf leftwards, right calf rightwards -> sole normals point inward -> facingDot ~ -1 < 0.35).
+    Check(MouthContact::FootAnchor(
+           true,{-0.04f,0.10f,0.0f},{-0.04f,0.10f,0.16f},true,{-0.35f,0.10f,0.0f},
+           true,{ 0.04f,0.10f,0.0f},{ 0.04f,0.10f,0.16f},true,{ 0.35f,0.10f,0.0f},
+           true,{0.f,0.10f,0.09f},0,fAnchor,&fAxes,&isDouble,&fSide)&&
+          isDouble&&fSide==0&&std::abs(fAnchor.x)<0.001f&&fAnchor.z>0.07f,
+          "FootAnchor selects double-foot clamp channel when soles are close and facing each other");
+    // Two soles side-by-side close together (8 cm apart <= 20 cm) -> auto switches to double-foot channel (between both feet)!
+    Check(MouthContact::FootAnchor(
+           true,{-0.04f,0.10f,0.0f},{-0.04f,0.10f,0.16f},true,{-0.04f,0.45f,0.0f},
+           true,{ 0.04f,0.10f,0.0f},{ 0.04f,0.10f,0.16f},true,{ 0.04f,0.45f,0.0f},
+           true,{ 0.03f,0.06f,0.09f},0,fAnchor,&fAxes,&isDouble,&fSide)&&
+          isDouble&&fSide==0,
+          "FootAnchor auto-selects double-foot channel when both feet are brought close together side-by-side");
+    // Feet separated (> 23 cm apart) -> auto switches to single sole plane on the nearest foot!
+    Check(MouthContact::FootAnchor(
+           true,{-0.18f,0.10f,0.0f},{-0.18f,0.10f,0.16f},true,{-0.18f,0.45f,0.0f},
+           true,{ 0.18f,0.10f,0.0f},{ 0.18f,0.10f,0.16f},true,{ 0.18f,0.45f,0.0f},
+           true,{ 0.15f,0.06f,0.09f},0,fAnchor,&fAxes,&isDouble,&fSide)&&
+          !isDouble&&fSide==1,
+          "FootAnchor auto-selects single sole plane when feet are separated");
+    // Single-foot sole-plane anti-clipping: raw shaft piercing UP through a horizontal sole (normal = -Y, clearance = 4.2 cm).
+    MouthContact::FootGeometry singleGeom{};
+    Check(MouthContact::BuildFootGeometry(
+           false,{},{},false,{},
+           true,{0.f,0.10f,0.0f},{0.f,0.10f,0.18f},true,{0.f,0.45f,0.0f},
+           true,{0.f,0.06f,0.09f},0,1,{0,0,0},0.042f,singleGeom)&&!singleGeom.isDouble,
+          "BuildFootGeometry builds single sole geometry");
+    // Penis base at y=0.02 (8 cm below bone -> baseSigned=+0.08 along -Y), tip piercing UP to y=0.14 (4 cm ABOVE bone -> tipSigned=-0.04!).
+    const MouthContact::Probe piercingProbe{{0.f,0.02f,0.00f},{0.f,0.14f,0.14f}};
+    const auto soleSol=MouthContact::SolveFootContact(piercingProbe,singleGeom,false,0.042f);
+    const float shaftLen=MouthContact::Length(MouthContact::Subtract(piercingProbe.tip,piercingProbe.base));
+    const auto solvedTip=MouthContact::Add(piercingProbe.base,MouthContact::Scale(soleSol.worldAimDirection,shaftLen));
+    const float solvedSigned=MouthContact::Dot(MouthContact::Subtract(solvedTip,singleGeom.boneMid),singleGeom.axes.forward);
+    Check(soleSol.engaged&&soleSol.penetrating&&solvedSigned>=0.0415f,
+          "SolveFootContact single-foot mode bends piercing shaft tangent to sole with exact zero penetration");
+    // High-heel plane rotation (Pitch +45 deg) + negative/extended clearance (-5 cm .. +16 cm) + expanded Foot offsets!
+    MouthContact::FootGeometry heelGeom{};
+    Check(MouthContact::BuildFootGeometry(
+           false,{},{},false,{},
+           true,{0.f,0.18f,0.0f},{0.f,0.05f,0.13f},true,{0.f,0.52f,0.0f},
+           true,{0.f,0.06f,0.08f},0,1,{12.f,-18.f,16.f},-0.05f,heelGeom,{45.f,-15.f,10.f})&&
+          !heelGeom.isDouble&&MouthContact::Dot(heelGeom.axes.forward,singleGeom.axes.forward)<0.99f,
+          "BuildFootGeometry applies 3-axis high-heel rotation, expanded offsets, and negative clearance");
+    // Endfield Biped high-heel standing foot (Pelica convention: Foot local +X=world +Y up, -X=world -Y sole down, +Y=world +Z forward, +Z=world +X right;
+    // Toe0 sits 11.7 cm down and 4.6 cm forward from ankle, even when calf bends backward slightly past vertical).
+    // Quaternion mapping local (+X,+Y,+Z) -> world (+Y,+Z,+X) is (+0.5, +0.5, +0.5, +0.5).
+    const PoseMath::Quaternion bipedStandingFoot{0.5f,0.5f,0.5f,0.5f};
+    MouthContact::FootGeometry bipedHeelGeom{};
+    Check(MouthContact::BuildFootGeometry(
+           false,{},{},false,{},
+           true,{0.f,0.13f,0.f},{0.f,0.013f,0.046f},true,{0.f,0.53f,0.10f},
+           true,{0.f,-0.02f,0.03f},0,1,{0,0,0},0.042f,bipedHeelGeom,{0,0,0},
+           false,{},true,bipedStandingFoot)&&
+          !bipedHeelGeom.isDouble&&bipedHeelGeom.axes.forward.y<-0.99f&&bipedHeelGeom.axes.up.z>0.99f&&
+          std::abs(bipedHeelGeom.boneMid.y-0.013f)<0.002f&&bipedHeelGeom.anchor.y<bipedHeelGeom.boneMid.y-0.04f,
+          "Endfield Biped foot rotation places default high-heel plane flat underneath shoe sole pointing downward (-Y), never flipping toward instep");
+    // Double-foot channel: narrow facing soles (4 cm apart < 1.45 * 4.2 cm) -> aligns along +Z channel & requests ankle spread!
+    MouthContact::FootGeometry doubleGeom{};
+    Check(MouthContact::BuildFootGeometry(
+           true,{-0.02f,0.10f,0.0f},{-0.02f,0.10f,0.18f},true,{-0.35f,0.10f,0.0f},
+           true,{ 0.02f,0.10f,0.0f},{ 0.02f,0.10f,0.18f},true,{ 0.35f,0.10f,0.0f},
+           true,{0.f,0.10f,0.09f},0,2,{0,0,0},0.042f,doubleGeom)&&doubleGeom.isDouble,
+          "BuildFootGeometry builds double-foot channel geometry");
+    const MouthContact::Probe chanProbe{{0.f,0.10f,-0.02f},{0.03f,0.10f,0.15f}};
+    const auto chanSol=MouthContact::SolveFootContact(chanProbe,doubleGeom,false,0.042f);
+    Check(chanSol.engaged&&chanSol.worldAimDirection.z>0.95f&&chanSol.ankleSpreadRad>0.03f,
+          "SolveFootContact double-foot mode aims straight through arch midpoint and spreads narrow ankles");
+    // Cross-approach side-by-side double feet: shaft rising from below passes directly through arch midpoint (0 mm error), not bent to toes!
+    const MouthContact::Probe archCrossProbe{{0.01f,-0.01f,0.04f},{0.03f,0.13f,0.11f}};
+    const auto archCrossSol=MouthContact::SolveFootContact(archCrossProbe,doubleGeom,false,0.042f);
+    const auto toArchVec=MouthContact::Subtract(doubleGeom.anchor,archCrossProbe.base);
+    const float archAlong=MouthContact::Dot(toArchVec,archCrossSol.worldAimDirection);
+    const auto rayClosest=MouthContact::Add(archCrossProbe.base,MouthContact::Scale(archCrossSol.worldAimDirection,archAlong));
+    const float archMiss=MouthContact::Length(MouthContact::Subtract(doubleGeom.anchor,rayClosest));
+    Check(archCrossSol.engaged&&archAlong>0.05f&&archMiss<0.0005f&&
+          MouthContact::Length(MouthContact::Subtract(archCrossSol.contactPoint,doubleGeom.anchor))<0.0005f,
+          "SolveFootContact double-foot mode threads cross-approaching shaft directly through midpoint between both arches");
+    // Separate single-foot vs double-foot offsets: single-foot offset & rotation must NOT shift or twist double-foot arch center!
+    MouthContact::FootGeometry doubleIsoGeom{};
+    Check(MouthContact::BuildFootGeometry(
+           true,{-0.02f,0.10f,0.0f},{-0.02f,0.10f,0.18f},true,{-0.35f,0.10f,0.0f},
+           true,{ 0.02f,0.10f,0.0f},{ 0.02f,0.10f,0.18f},true,{ 0.35f,0.10f,0.0f},
+           true,{0.f,0.10f,0.09f},0,2,{12.f,-8.f,9.f},0.042f,doubleIsoGeom,{45.f,-20.f,30.f},
+           false,{},false,{},{0.f,0.f,0.f})&&doubleIsoGeom.isDouble&&
+          MouthContact::Length(MouthContact::Subtract(doubleIsoGeom.anchor,doubleGeom.anchor))<0.0005f,
+          "Double-foot mode stays centered between both arches unaffected by single-foot offset or rotation");
+    MouthContact::FootGeometry doubleOffGeom{};
+    Check(MouthContact::BuildFootGeometry(
+           true,{-0.02f,0.10f,0.0f},{-0.02f,0.10f,0.18f},true,{-0.35f,0.10f,0.0f},
+           true,{ 0.02f,0.10f,0.0f},{ 0.02f,0.10f,0.18f},true,{ 0.35f,0.10f,0.0f},
+           true,{0.f,0.10f,0.09f},0,2,{12.f,-8.f,9.f},0.042f,doubleOffGeom,{45.f,-20.f,30.f},
+           false,{},false,{},{0.f,3.5f,0.f})&&doubleOffGeom.isDouble&&
+          std::abs((doubleOffGeom.anchor.z-doubleGeom.anchor.z)-0.035f)<0.001f,
+          "Dedicated double-foot offset shifts double-foot arch center independently");
+    PoseMath::Vector3 aAnchor{};
+    MouthContact::AttachmentAxes aAxes{};
+    int aSide=0;
+    Check(MouthContact::ArmpitAnchor(
+           {-0.18f,1.35f,0.f},{0.18f,1.35f,0.f},{0.f,1.28f,0.f},{0.f,1.58f,0.f},{0.f,0.f,1.f},
+           true,{0.14f,1.29f,0.04f},0,aAnchor,&aAxes,&aSide)&&
+          aSide==1&&aAnchor.x>0.10f&&aAnchor.y<1.32f&&aAnchor.z>0.01f,
+          "ArmpitAnchor picks right armpit pocket when shaft is near right side");
+    Check(MouthContact::ArmpitAnchor(
+           {-0.18f,1.35f,0.f},{0.18f,1.35f,0.f},{0.f,1.28f,0.f},{0.f,1.58f,0.f},{0.f,0.f,1.f},
+           true,{-0.14f,1.29f,0.04f},0,aAnchor,&aAxes,&aSide)&&
+          aSide==-1&&aAnchor.x<-0.10f,
+          "ArmpitAnchor picks left armpit pocket when shaft is near left side");
+    Presets::Json sevenRowFoot={{"target","foot"},{"volume",85},{"offsets_cm",{
+     {0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{14.2f,-19.5f,22.0f},{-0.5f,1.5f,-1.0f}}},
+     {"foot_mode",1},{"foot_clearance_cm",-6.5f},{"foot_rot_deg",{45.f,-12.f,8.f}},
+     {"foot_double_offset_cm",{-2.5f,3.0f,-4.5f}}};
+    auto parsedFoot=Presets::Attachments::Read(sevenRowFoot);
+    Check(parsedFoot&&parsedFoot->target==MouthContact::Attachment::Foot&&
+          parsedFoot->footMode==1&&std::abs(parsedFoot->footClearanceCm+6.5f)<1e-4f&&
+          std::abs(parsedFoot->footRotDeg[0]-45.f)<1e-4f&&std::abs(parsedFoot->footRotDeg[1]+12.f)<1e-4f&&
+          std::abs(parsedFoot->footRotDeg[2]-8.f)<1e-4f&&
+          std::abs(parsedFoot->footDoubleOffsetCm[0]+2.5f)<1e-4f&&std::abs(parsedFoot->footDoubleOffsetCm[1]-3.0f)<1e-4f&&
+          std::abs(parsedFoot->footDoubleOffsetCm[2]+4.5f)<1e-4f&&
+          std::abs(parsedFoot->offsets[5][0]-14.2f)<1e-4f&&std::abs(parsedFoot->offsets[5][2]-22.0f)<1e-4f&&
+          std::abs(parsedFoot->offsets[6][1]-1.5f)<1e-4f,
+          "7-row foot (with mode, signed clearance, 3-axis rotation, separate double-foot offset & expanded offsets) and armpit attachment JSON round-trips cleanly");
+    PairedAnimations::Library faLib;
+    Presets::Entry faA=first;
+    faA.ryuAttachment=Presets::Attachments{};
+    faA.ryuAttachment->target=MouthContact::Attachment::Foot;
+    faA.ryuAttachment->offsets[5]={0.8f,-1.5f,2.2f};
+    faA.ryuAttachment->footMode=1;faA.ryuAttachment->footClearanceCm=5.8f;
+    const auto faPairId=faLib.Create(faA,"FootArmpit Pair");
+    Presets::Entry faB=second;
+    faB.ryuAttachment=Presets::Attachments{};
+    faB.ryuAttachment->target=MouthContact::Attachment::Armpit;
+    faB.ryuAttachment->offsets[6]={-1.1f,2.0f,-0.6f};
+    faB.ryuAttachment->footMode=2;faB.ryuAttachment->footClearanceCm=3.1f;
+    Check(faLib.Add(faPairId,faB),"add second partner variant with Armpit attachment");
+    PairedAnimations::Library faReloaded;
+    Check(faReloaded.Read(faLib.Encode()),"paired library persists per-partner Foot and Armpit attachments");
+    Presets::Entry faResA{},faResB{};
+    Check(faReloaded.Resolve(faPairId,faA.controlled,faA.target,false,faResA)&&
+          faReloaded.Resolve(faPairId,faB.controlled,faB.target,false,faResB)&&
+          faResA.ryuAttachment&&faResA.ryuAttachment->target==MouthContact::Attachment::Foot&&
+          faResA.ryuAttachment->footMode==1&&std::abs(faResA.ryuAttachment->footClearanceCm-5.8f)<1e-4f&&
+          std::abs(faResA.ryuAttachment->offsets[5][2]-2.2f)<1e-4f&&
+          faResB.ryuAttachment&&faResB.ryuAttachment->target==MouthContact::Attachment::Armpit&&
+          faResB.ryuAttachment->footMode==2&&std::abs(faResB.ryuAttachment->footClearanceCm-3.1f)<1e-4f&&
+          std::abs(faResB.ryuAttachment->offsets[6][0]+1.1f)<1e-4f,
+          "each character variant retains its own Foot/Armpit target, mode, clearance and offsets independently");
+   }
   }
   attachmentUsesRyu=false;
   attachmentMarker={};
@@ -1087,6 +1288,84 @@ StopPose("scene B restore",true);Check(pins==0&&owners.empty()&&PoseMath::SamePo
   go.name=savedGoName;targetGo.name=savedTargetName;lastControlled=savedLast;
   workflow.draft=savedDraft;pairedAnimations=savedPairs;partnerAnimationReuse=savedReuse;
   hook=savedHook;fbxJob=savedJob;
+ }
+ {
+  // 4.18.0: Animation climax cue points (pink markers mirrored to both clips) & climax trigger mode.
+  auto makeClip4s=[&](const std::string& cid,const std::string& role,const std::string& chr){
+   auto j=absolute;
+   j["id"]=cid;j["name"]=cid;j["duration"]=4.0;j["target_character"]=chr;
+   j["actors"][0]["role"]=role;
+   for(auto& tr:j["actors"][0]["tracks"]){
+    if(tr["keys"].is_array()&&!tr["keys"].empty())tr["keys"].back()["time"]=4.0;
+   }
+   return j;
+  };
+  auto cuePartnerJson=makeClip4s("cue_partner_test","partner","chr_0004_pelica");
+  cuePartnerJson["climax_times"]=nlohmann::json::array({1.5, 3.2, 1.51});
+  ImportedAnimation::Clip cueClip;
+  Check(cueClip.Read(cuePartnerJson)&&cueClip.climaxTimes.size()==2&&
+        std::fabs(cueClip.climaxTimes[0]-1.5f)<0.01f&&std::fabs(cueClip.climaxTimes[1]-3.2f)<0.01f,
+        "Clip::Read parses and deduplicates climax_times");
+  std::vector<float> dedupCues{1.5f};
+  Check(ImportedAnimation::AddClimaxTime(dedupCues,1.58f,4.0f)&&dedupCues.size()==1&&
+        std::fabs(dedupCues[0]-1.58f)<0.005f,
+        "AddClimaxTime merges cues within 0.15s tolerance");
+  const auto slicedJson=ImportedAnimation::Slice(cueClip,1.0f,3.0f,"cue_sliced","cue sliced");
+  ImportedAnimation::Clip slicedCue;
+  Check(slicedCue.Read(slicedJson)&&slicedCue.climaxTimes.size()==1&&
+        std::fabs(slicedCue.climaxTimes[0]-0.5f)<0.01f,
+        "Slice preserves and shifts climax_times inside range");
+
+  // Crossing detection: normal step, loop wrap, cue at 0.0, and non-crossing step.
+  const std::vector<float> cues{0.0f, 1.5f, 3.8f};
+  Check(ImportedAnimation::CrossedClimaxCue(cues,1.45f,1.52f,false,0.0f,4.0f),"CrossedClimaxCue fires on normal forward crossing");
+  Check(!ImportedAnimation::CrossedClimaxCue(cues,1.52f,1.60f,false,0.0f,4.0f),"CrossedClimaxCue does not re-fire right after crossing");
+  Check(ImportedAnimation::CrossedClimaxCue(cues,3.75f,0.05f,true,0.0f,4.0f),"CrossedClimaxCue fires across loop wrap");
+  Check(ImportedAnimation::CrossedClimaxCue(std::vector<float>{0.0f},3.95f,0.02f,true,0.0f,4.0f),"CrossedClimaxCue fires for cue at t=0 across loop wrap");
+  Check(!ImportedAnimation::CrossedClimaxCue(std::vector<float>{2.5f},3.95f,0.02f,true,0.0f,4.0f),"CrossedClimaxCue ignores unrelated cue on loop wrap");
+
+  // EditClimaxCue mirrors add/remove simultaneously to both partner & controlled clips.
+  auto savedDraft=workflow.draft;auto savedSound=soundSettings;
+  auto savedTl=timelineDraft;auto savedMainTl=mainTimelineDraft;
+  auto mainCueJson=makeClip4s("cue_main_test","controlled","chr_0002_endminm");
+  auto partCueJson=makeClip4s("cue_part_test","partner","chr_0004_pelica");
+  Check(ImportAnimation(partCueJson)&&ImportAnimation(mainCueJson),"cue test clips import cleanly");
+  workflow.draft.animation="clip:cue_part_test";
+  workflow.draft.controlledAnimation="clip:cue_main_test";
+  workflow.draft.controlledPose="imported";
+  auto pClip=animationLibrary["cue_part_test"];
+  auto mClip=animationLibrary["cue_main_test"];
+  pClip->climaxTimes.clear();mClip->climaxTimes.clear();
+  timelineDraft={"cue_part_test",1.25f,0.f,4.f,false};
+  mainTimelineDraft={"cue_main_test",1.25f,0.f,4.f,false};
+  Check(EditClimaxCue(true,false),"EditClimaxCue adds climax cue from partner timeline");
+  Check(pClip->climaxTimes.size()==1&&mClip->climaxTimes.size()==1&&
+        std::fabs(pClip->climaxTimes[0]-1.25f)<0.01f&&std::fabs(mClip->climaxTimes[0]-1.25f)<0.01f,
+        "EditClimaxCue mirrors added climax cue to both partner and controlled clips");
+  Check(EditClimaxCue(false,false),"EditClimaxCue removes climax cue from partner timeline");
+  Check(pClip->climaxTimes.empty()&&mClip->climaxTimes.empty(),
+        "EditClimaxCue mirrors removed climax cue to both partner and controlled clips");
+  timelineDraft=savedTl;mainTimelineDraft=savedMainTl;
+
+  // Climax trigger mode: cue-only caps auto pleasure below climax until forced by marker.
+  AhegaoExpression::Settings st{};st.autoLink=true;st.climaxPreset=1;
+  AhegaoExpression::BlendWeights w{};
+  for(int i=0;i<600;++i)w=AhegaoExpression::StepExpression(w,st,false,true,0.1f,nullptr,1.0f,true,false);
+  Check(w.pleasure<=0.921f&&w.burstLeft<=0.001f,"cueOnlyMode caps pleasure below climax threshold without auto-bursting");
+  w=AhegaoExpression::StepExpression(w,st,false,false,0.016f,nullptr,1.0f,true,true);
+  Check(w.pleasure>=0.999f&&w.burstLeft>=7.9f,"forceClimaxNow triggers full climax burst immediately on cue marker");
+  AhegaoExpression::Settings stOff{};stOff.autoLink=false;stOff.climaxPreset=1;
+  AhegaoExpression::BlendWeights wOff{};
+  wOff=AhegaoExpression::StepExpression(wOff,stOff,false,false,0.016f,nullptr,1.0f,true,true);
+  Check(wOff.pleasure>=0.999f&&wOff.burstLeft>=7.9f,"forceClimaxNow triggers climax burst even when expression autoLink is off");
+
+  // GlobalSoundSettings roundtrip for climax_trigger_mode.
+  soundSettings.climaxTriggerMode=1;
+  const auto encodedSound=soundSettings.Json();
+  soundSettings.climaxTriggerMode=0;
+  soundSettings.Read(encodedSound);
+  Check(soundSettings.climaxTriggerMode==1,"GlobalSoundSettings persists climax_trigger_mode");
+  soundSettings=savedSound;workflow.draft=savedDraft;
  }
  return failures?1:0;
 }

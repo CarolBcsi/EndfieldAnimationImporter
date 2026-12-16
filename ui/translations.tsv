@@ -930,3 +930,38 @@ DIH 軸線已對準乳溝定位點	DIH aligned to chest cleavage anchor	胸の�
 手胸黏貼 內外 X（cm）	Hand-Breast X In/Out (cm)	手胸吸着 左右 X（cm）
 手胸黏貼 上下 Y（cm）	Hand-Breast Y Up/Down (cm)	手胸吸着 上下 Y（cm）
 手胸黏貼 前後 Z（cm）	Hand-Breast Z Fwd/Back (cm)	手胸吸着 前後 Z（cm）
+足部吸附	Foot Contact (Footjob)	足への吸着（足コキ）
+腋部吸附	Armpit Contact (Armpitjob)	脇への吸着（脇コキ）
+互動角色缺少足部定位所需的骨架	Partner lacks foot bones for attachment	パートナーに足吸着用のボーンがありません
+互動角色缺少腋部定位所需的骨架	Partner lacks armpit bones for attachment	パートナーに脇吸着用のボーンがありません
+DIH 軸線已對準足部（雙足互動中）	DIH aligned to feet (Double footjob active)	両足に吸着中（両足コキ）
+DIH 軸線已對準足部（單足互動中）	DIH aligned to foot (Footjob active)	足裏に吸着中（足コキ）
+DIH 軸線已對準足部定位點	DIH aligned to foot anchor	足アンカーに照準中
+DIH 軸線已對準腋窩（腋交互動中）	DIH aligned to armpit (Armpitjob active)	脇に吸着中（脇コキ）
+DIH 軸線已對準腋窩定位點	DIH aligned to armpit anchor	脇アンカーに照準中
+足交模式：	Footjob Mode: 	足コキ方式：
+自動	Auto	自動
+單腳踩貼面	Single Sole Plane	片足裏（貫通防止）
+雙腳夾道	Double-Foot Channel	両足挟みチャンネル
+腳底防穿模間距（cm）	Sole Anti-Clip Clearance (cm)	足裏の貫通防止間隔（cm）
+顯示足交防穿模面預覽	Show Foot Anti-Clip Plane Preview	足コキ貫通防止面プレビューを表示
+足面俯仰（跟↔尖 °）	Sole Pitch (Heel↔Toe °)	足裏ピッチ（かかと↔つま先 °）
+足面側傾（內↔外 °）	Sole Roll (In↔Out °)	足裏ロール（内↔外 °）
+足面偏航（左右 °）	Sole Yaw (Left↔Right °)	足裏ヨー（左右 °）
+操控器：	Gizmo: 	ギズモ：
+軸 	axis 	軸 
+Tab／小鍵盤 + 循環（位移→旋轉→縮放）｜X/Y/Z 選軸	Tab / Numpad + cycles (position → rotation → scale) | X/Y/Z axis	Tab／テンキー + で循環（移動→回転→拡縮）｜X/Y/Z 軸選択
+單腳偏移 X（cm）	Single-Foot Offset X (cm)	片足オフセット X（cm）
+單腳偏移 Y（cm）	Single-Foot Offset Y (cm)	片足オフセット Y（cm）
+單腳偏移 Z（cm）	Single-Foot Offset Z (cm)	片足オフセット Z（cm）
+雙腳夾偏移 X（cm）	Double-Foot Offset X (cm)	両足挟みオフセット X（cm）
+雙腳夾偏移 Y（cm）	Double-Foot Offset Y (cm)	両足挟みオフセット Y（cm）
+雙腳夾偏移 Z（cm）	Double-Foot Offset Z (cm)	両足挟みオフセット Z（cm）
+增加高潮點位	Add Climax Cue	絶頂ポイント追加
+刪除高潮點位	Delete Climax Cue	絶頂ポイント削除
+自動累積高潮	Auto-Accumulate Climax	自動蓄積で絶頂
+使用動畫點位高潮	Use Animation Climax Cues	アニメポイントで絶頂
+高潮觸發模式	Climax Trigger Mode	絶頂トリガー方式
+目前沒有可刪除的高潮點位	No climax cues to delete	削除できる絶頂ポイントがありません
+已增加高潮點位：	Added climax cue: 	絶頂ポイントを追加：
+已刪除高潮點位：	Removed climax cue: 	絶頂ポイントを削除：

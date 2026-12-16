@@ -21,6 +21,8 @@ struct AhegaoRuntime {
  bool enabled = true;
  bool mouthYielded = false;
  bool holdCaptured = false;
+ bool cueBurstActive = false;
+ bool cueLiquidPending = false;
  AhegaoExpression::BlendWeights weights{};
  std::string status = "請先連接遊戲入口";
  std::string identity;
@@ -1007,11 +1009,22 @@ void PumpAhegao(float dt) {
  ahegao.enabled = ahegao.settings.AnyEnabled() || ahegao.studio.previewEnabled || ahegao.directBoneActive;
  const bool mouthOwned = MouthAttachmentOwnsMouth();
  const bool interactionActive = InteractionPleasureActive();
+ const bool cueOnlyMode = (soundSettings.climaxTriggerMode == 1);
+ const bool forceClimax = std::exchange(pose.pendingClimaxCue, false);
  const bool wantsMouth = ahegao.directBoneActive || ahegao.studio.previewEnabled || ahegao.settings.mouthMode != 0 || ahegao.settings.tongueMode == 2 ||
   (ahegao.settings.climaxPreset != 0 && !ahegao.settings.autoLink) ||
-  (ahegao.settings.autoLink && (interactionActive || ahegao.weights.pleasure > 0.01f || ahegao.weights.climax > 0.01f));
+  (ahegao.settings.autoLink && (interactionActive || forceClimax || ahegao.weights.pleasure > 0.01f || ahegao.weights.climax > 0.01f));
  ahegao.mouthYielded = wantsMouth && mouthOwned;
- ahegao.weights = AhegaoExpression::StepExpression(ahegao.weights, ahegao.settings, mouthOwned, interactionActive, dt, &ahegao.studio, animationSpeed/soundSettings.threshold);
+ ahegao.weights = AhegaoExpression::StepExpression(ahegao.weights, ahegao.settings, mouthOwned, interactionActive, dt, &ahegao.studio, animationSpeed/soundSettings.threshold, cueOnlyMode, forceClimax);
+ if (forceClimax) {
+  // Retrigger climax voice & trigger ejaculation/bubble immediately on the animation climax marker.
+  interactionAudio.burst = false;
+  ahegao.cueBurstActive = true;
+  ahegao.cueLiquidPending = true;
+  if (soundSettings.soundLink && soundSettings.climax > 0) {
+   interactionAudio.Play(5, L"climaxBubble.wav", soundSettings.climax, false);
+  }
+ }
 
  if (!ahegao.enabled && !ahegao.weights.AnyActive()) {
   if (ahegao.pins) ClearAhegao();

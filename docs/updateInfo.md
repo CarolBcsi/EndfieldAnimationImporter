@@ -1,3 +1,119 @@
+## 4.18.0（2026-12-16）
+
+- 新增**動畫校準高潮點位（粉紅色標記）與高潮觸發模式切換選單**（`src/imported_animation.h`、`src/ahegao_expression.h`、`src/ahegao_expression_runtime.inc`、`src/mouth_contact_runtime.inc`、`src/ejaculation_liquid_runtime.inc`、`src/timeline_edit.inc`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/runtime_simulation_tests.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`README.md`、`README.en.md`、`README.ja.md`、`module.json`）：
+  - **時間軸高潮點位標記（雙方動畫同步套用）**：於主控與配角校準區的「動畫裁剪」上方新增 **「增加高潮點位」**（左）與 **「刪除高潮點位」**（右）按鈕，於當前播放位置加上或刪除最接近的高潮點位，並即時寫入雙方目前所選動畫的 `climax_times`（同時套用至主控與配角動畫，裁剪保存亦保留並平移區間內點位）；Num0 面板與網頁面板時間軸同步以**粉紅色標記**顯示所有高潮點位。
+  - **高潮觸發模式選單**：於「互動與高潮設定」頁「免插入自動累積高潮」右側新增切換選單，提供 **「自動累積高潮」**（預設，維持原有快感累積觸發）與 **「使用動畫點位高潮」** 兩種模式。切至點位模式時，自動快感累積會停在高潮門檻前，待動畫播過粉紅色高潮點位瞬間立刻強制觸發完整高潮爆發（表情、高潮語音、`climaxBubble.wav` 與射精液體連動，不於爆發結束時重複觸發）。
+  - 同步更新三語翻譯、三語 README 與網頁 UI，並重編部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/`、`docs/updateInfo.md` 與三語 README 至 `4.18.0`。
+- 通過 `4.18.0` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`runtime_simulation_tests`、`panel_layout_tests`、`language_tests`、`bone_gizmo_tests`、`pose_math_tests`）、5 項 C++ 測試（含 `climax_times` 解析／裁剪、`CrossedClimaxCue` 跨點／循環／0 秒判定、`EditClimaxCue` 雙方同步新增／刪除、`StepExpression` 點位模式上限與強制高潮爆發及 `climax_trigger_mode` 持久化測試）、4 項 Node UI／語系測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.17.2 回退檔位於 `artifacts/rollback/4.17.2`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.17.2（2026-12-16）
+
+- 將足部吸附的**單腳偏移與雙腳夾偏移徹底分離**，並使雙腳模式不再套用單腳的偏移與三軸旋轉（`src/mouth_contact.h`、`src/mouth_contact_runtime.inc`、`src/preset_settings.h`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/runtime_simulation_tests.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`README.md`、`README.en.md`、`README.ja.md`、`module.json`）：
+  - **獨立雙腳夾偏移（`foot_double_offset_cm`）**：原足部 XYZ 偏移更名標示為 **「單腳偏移 X／Y／Z（cm）」**（僅作用於單腳踩貼面，100% 向下相容舊存檔），並在「足交模式」下方新增獨立的 **「雙腳夾偏移 X／Y／Z（cm）」**（範圍 `X ±20 cm／Y、Z ±25 cm`，預設 `0, 0, 0`，附 `− / +` 微調鈕與點擊數字直輸），且雙腳模式不再套用單腳的三軸足面旋轉，避免在自動模式下由單腳切換成雙腳夾時整組雙腳通道歪到其中一隻腳上。
+  - **個別角色參數保存**：`foot_double_offset_cm` 納入 `Presets::Attachments`，依配對動畫與互動角色分別保存，支援配對 ZIP 匯出／匯入與「還原吸附預設」一鍵歸零。
+  - 同步更新三語翻譯、三語 README 與網頁 UI，並重編部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/`、`docs/updateInfo.md` 與三語 README 至 `4.17.2`。
+- 通過 `4.17.2` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`runtime_simulation_tests`、`panel_layout_tests`、`language_tests`、`bone_gizmo_tests`、`pose_math_tests`）、5 項 C++ 測試（含單腳偏移／旋轉不影響雙腳足弓中點及 `foot_double_offset_cm` JSON 往返測試）、4 項 Node UI／語系測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.17.1 回退檔位於 `artifacts/rollback/4.17.1`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.17.1（2026-12-16）
+
+- 修正**足部吸附在雙腳並用（雙腳夾道）時未直接穿過雙腳足弓正中央點**的問題（`src/mouth_contact.h`、`src/mouth_contact_runtime.inc`、`src/overlay_panel.cpp`、`src/runtime_simulation_tests.cpp`、`src/diagnostic.cpp`、`module.json`）：
+  - **問題根因**：先前雙腳夾道求解器會將根部投影到「腳跟→腳尖」直線上並強迫末端落在該線的腳尖或腳跟延長處，導致雙腳併攏橫向／斜向夾住時，陰莖軸線反而往腳尖或腳跟偏折，沒有穿過雙腳正中間的足弓點。
+  - **雙腳足弓中點直穿對齊**：改以雙腳足弓正中央點（`geom.anchor`）作為直穿目標，直接令整根軸線自根部筆直穿過雙腳足弓中點（並放寬雙腳模式最大對準角至約 `78°` 以避免大角度姿勢對準不足，同時保留窄腳踝自動微外翻與防反折保護）；3D 預覽同步在雙腳足弓中點加上亮綠光環＋白心準星，方便配合 XYZ 偏移精準微調穿過位置。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json` 與 `docs/updateInfo.md` 至 `4.17.1`。
+- 通過 `4.17.1` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`runtime_simulation_tests`、`panel_layout_tests`、`bone_gizmo_tests`、`pose_math_tests`）、新增雙腳並用斜向／下方進入直穿足弓中點回歸測試（誤差 `< 0.5 mm`）與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.17.0 回退檔位於 `artifacts/rollback/4.17.0`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.17.0（2026-12-16）
+
+- 安全合併第三方貢獻的兩項遊戲內操作強化功能至最新 `4.16.6` 基礎，**完整保留 `4.15.2～4.16.6` 全部既有功能**（手胸吸附個別角色保存、足交／腋交、足交 3D 防穿模面預覽、三軸高跟鞋足面旋轉、擴充足部上下限、Biped 腳底平面與自動雙腳夾道切換），並排除舊版 `4.15.1` 的過時 `HandBreastTuning -> SaveSound` 殘留改動（`src/bone_gizmo.h`、`src/bone_gizmo_runtime.inc`、`src/bone_gizmo_tests.cpp`、`src/overlay_panel.cpp`、`src/panel_layout_tests.cpp`、`src/diagnostic.cpp`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`README.md`、`README.en.md`、`README.ja.md`、`module.json`）：
+  - **3D 骨架操控器直接拖曳與快捷鍵**：開啟「骨架調整模式」並選定骨骼後，可直接左鍵拖曳 3D 操控器圓環進行旋轉、拖曳箭頭進行位移、拖曳方塊進行縮放（預設總覽下拖曳短軸為位移，按住 `Ctrl` 拖曳為縮放），右側面板滑條即時同步；支援鍵盤 `Tab`／小鍵盤 `+` 循環切換位移→旋轉→縮放模式、`X / Y / Z` 快速切換座標軸，浮動標籤與面板提示列同步以軸色高亮顯示當前模式、軸與即時數值（`cm`／`°`／`×`）。
+  - **遊戲內面板右側可拖曳捲動條**：於面板右側加入原生捲動條軌道與滑塊，支援懸停高亮、直接拖曳滑塊、點擊軌道跳轉及 VR 指標操作，方便快速瀏覽骨架列表與吸附設定等較長頁面。
+  - 同步更新三語翻譯、三語 README，並重編部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/`、`docs/updateInfo.md` 與三語 README 至 `4.17.0`。
+- 通過 `4.17.0` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`bone_gizmo_tests`、`panel_layout_tests`、`language_tests`、`runtime_simulation_tests`、`pose_math_tests`）、5 項 C++ 單元／回歸測試（含操控器拾取／拖曳／選軸／切換模式與面板捲動條拖曳測試）、4 項 Node UI／語系測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.16.6 回退檔位於 `artifacts/rollback/4.16.6`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.16.6（2026-12-16）
+
+- 修復**「足交模式：自動」在雙腳併攏靠近時未自動切換為「雙腳夾道（穿兩腳中間）」**的問題（`src/mouth_contact.h`、`src/diagnostic.cpp`、`src/runtime_simulation_tests.cpp`、`module.json`）：
+  - **問題根因**：先前自動模式要求雙腳鞋底法線夾角須超過約 `70°`（`facingDot < 0.35`）才切雙腳夾道，導致雙腳併攏並排夾緊（腳底同向朝下或僅微幅內傾）時仍停在單腳踩貼面。
+  - **自動判定修正與雙腳夾道對齊強化**：移除過嚴的法線夾角限制，改以雙腳心距離 `<= 20 cm`（進入雙腳夾道後遲滯至 `23 cm` 防抖）即自動切換為「雙腳夾道」並對準兩腳正中央中線，分開超過 `23 cm` 才自動切回「單腳踩貼面」（若需在雙腳併攏時強制用單腳平面，仍可手動選「單腳踩貼面」）；同步修正雙腳夾道中心點與 `heelMid → toeMid` 共線，並對稱放寬從腳尖側／腳跟側進入的雙向夾道區間與靠近判定半徑。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json` 與 `docs/updateInfo.md` 至 `4.16.6`。
+- 通過 `4.16.6` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`runtime_simulation_tests`、`panel_layout_tests`、`pose_math_tests`）、更新雙腳併攏自動切換與分開回單腳的回歸測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.16.5 回退檔位於 `artifacts/rollback/4.16.5`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.16.5（2026-12-16）
+
+- 修復**足交預設防穿模平面在高跟鞋／繃腳姿勢下朝腳背翻轉且斜貼腳踝**的問題（`src/mouth_contact.h`、`src/mouth_contact_runtime.inc`、`src/diagnostic.cpp`、`src/runtime_simulation_tests.cpp`、`module.json`）：
+  - **根因確認**：先前單純以 `Bip001_Foot → Bip001_Toe0` 連線配合小腿向量垂線估算腳底法線；但實際終末地角色（如佩利卡、萊萬汀、陳千語等）高跟鞋的 `Toe0` 位於腳踝下方約 `11.7～12.0 cm`、僅向前 `4.6～7.3 cm`，連線本身近乎垂直，且小腿在繃腳時跨過該連線會導致法線整個反轉 `180°` 指向腳背前方。
+  - **改用 `Bip001_L/R_Foot` 實際骨架座標軸定位（`ComputeFootSoleFrame`）**：實測終末地全角色（含男女角與平底／高跟鞋）的 `Bip001_L/R_Foot` 局部軸皆一致為 `-X`＝垂直鞋底向下（同 `Toe0` 的 `-Y`）、`+Y`＝沿鞋底平貼跟→尖、`+Z`＝左右橫向；改直接讀取 `Bip001_Foot` 世界旋轉並投影至 `Toe0` 鞋底深度作為預設平面基準，確保 `0°/0°/0°` 預設狀態即**水平平貼於高跟鞋／鞋底正下方、安全側箭頭筆直朝鞋底外下方**，且雙腳夾道自動偵測不再因高跟鞋誤判，同時保留三軸旋轉與擴充偏移做細調。
+  - 同步重編並部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json` 與 `docs/updateInfo.md` 至 `4.16.5`。
+- 通過 `4.16.5` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`runtime_simulation_tests`、`panel_layout_tests`、`pose_math_tests`）、新增 Endfield Biped 高跟鞋預設平面平貼鞋底朝下回歸測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.16.4 回退檔位於 `artifacts/rollback/4.16.4`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.16.4（2026-12-16）
+
+- 針對高跟鞋、厚底靴與不同腳型姿勢，大幅擴充**足部吸附的調整上下限**並新增**三軸足面旋轉控制**（`src/mouth_contact.h`、`src/mouth_contact_runtime.inc`、`src/preset_settings.h`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/runtime_simulation_tests.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`README.md`、`README.en.md`、`README.ja.md`、`module.json`）：
+  - **三軸防穿模平面旋轉（`foot_rot_deg`）**：於「足部吸附」底下新增 **「足面俯仰（跟↔尖 °）」**、**「足面側傾（內↔外 °）」** 與 **「足面偏航（左右 °）」**（範圍 `-180°～+180°`，步進 `1°`，附 `− / +` 微調鈕與點擊數字直輸），以腳掌中心為支點原地旋轉防穿模面、安全側箭頭與雙腳夾道中軸，高跟鞋可輕鬆旋轉至與鞋底完全平貼，或旋轉 180° 翻轉安全側方向，且 3D 可視預覽與實際防穿模物理 100% 同步。
+  - **擴充足部偏移與防穿模間距上下限**：
+    - 足部吸附 XYZ 偏移上限由 `±5 / ±10 / ±10 cm` 擴充至 **`X ±20 cm / Y ±25 cm / Z ±25 cm`**（其餘部位維持細調範圍），高跟鞋與長靴不會再頂到滑條盡頭。
+    - 「腳底防穿模間距（cm）」範圍由 `0.0～12.0 cm` 擴充至 **`-15.0～+20.0 cm`**（並將單腳防穿模判定下界改為相對於目前間距平面，確保負間距與大間距皆可正常觸發防穿模）。
+    - 開放「吸附偏移」、「腳底防穿模間距」與「三軸足面旋轉」於遊戲內面板點擊右側數值直接鍵盤輸入精確數字。
+  - **個別角色參數保存與向下相容**：`foot_rot_deg`（`[pitch, roll, yaw]`）與擴充後的偏移／間距全面納入 `Presets::Attachments`，依配對動畫與互動角色分別保存、支援群P分身與配對 ZIP 匯出／匯入，並完全相容舊版存檔。
+  - 同步更新三語翻譯、三語 README，並重編部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/`、`docs/updateInfo.md` 與三語 README 至 `4.16.4`。
+- 通過 `4.16.4` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`panel_layout_tests`、`language_tests`、`runtime_simulation_tests`、`breast_physics_tests`、`pose_math_tests`）、5 項 C++ 回歸測試（含高跟鞋三軸旋轉＋負間距＋擴充偏移驗證與 JSON 往返測試）、4 項 Node UI／語系測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.16.3 回退檔位於 `artifacts/rollback/4.16.3`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.16.3（2026-12-15）
+
+- 新增**足交防穿模面 3D 可視預覽圖（`FootPlanePreview`）**，協助調整足部吸附與防穿模間距時即時看見實際生效的防穿模平面或雙腳夾道（`src/mouth_contact.h`、`src/mouth_contact_runtime.inc`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`README.md`、`README.en.md`、`README.ja.md`、`module.json`）：
+  - **單腳踩貼面預覽**：繪製與真實計算完全一致的 3D 半透明薄荷青色腳底不可穿透平面與網格線、黃色骨線→防穿模面間距桿、以及指向安全側的法線箭頭（`+soleOut`）。
+  - **雙腳夾道預覽**：繪製左右兩面平行天青色防穿模夾牆（對應 `±(clearance * 0.725)`）、黃色夾道寬度橫桿，以及螢光綠腳跟中點→腳趾中點對齊中軸線與端點圓點。
+  - **即時防穿模觸發變色與零干擾渲染**：當實際發生防穿模壓彎或窄腳踝自動外翻時，預覽面即時亮起琥珀橘色警示；透過獨立點擊穿透 Win32 32-bit 透明分層視窗渲染於 EAI 面板後方（不動用遊戲 D3D11 Hook，不遮擋面板按鈕與滑桿）。
+  - **自動彈顯＋常駐開關**：勾選「足部吸附」或拖曳足部 XYZ 偏移、「腳底防穿模間距」、「足交模式」時自動顯示 5 秒預覽；同時在「足部吸附」底下（遊戲內面板與網頁 UI）新增 **「顯示足交防穿模面預覽」** 開關，勾選即可常駐顯示，方便切自由相機各角度檢查。
+  - 同步更新三語翻譯、三語 README，並重編部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/`、`docs/updateInfo.md` 與三語 README 至 `4.16.3`。
+- 通過 `4.16.3` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`panel_layout_tests`、`language_tests`、`runtime_simulation_tests`、`breast_physics_tests`、`pose_math_tests`）、5 項 C++ 回歸測試、4 項 Node UI／語系測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.16.2 回退檔位於 `artifacts/rollback/4.16.2`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.16.2（2026-12-15）
+
+- 修復 `mod/Ryu Endmin EFMI/mod.ini` 在遊戲**中／低紋理品質（Texture Quality）下 Ryu 模型套用原版男管理員貼圖**的問題（`mod/Ryu Endmin EFMI/mod.ini`、`src/diagnostic.cpp`、`module.json`）：
+  - **問題確認**：`4.9.1` 精簡去 RabbitFX 貼圖腳本時移除了 `ps-t0 / ps-t1` 保底綁定，僅靠最高紋理品質的 3 組固定 Hash（`238c0c13`／`4627b665`／`3f6dde00`）偵測貼圖槽位；當中／低畫質解析度不同、Hash 改變時，`$ryu_diffuse_slot` 等槽位維持 `-1`，導致 Ryu 網格替換成功但貼圖完全未替換。
+  - **安全修復（使用正確 XXMI 1.3.3 資源檢查語法）**：於 `CommandList_RyuBeginTextures` 補回顏色 Pass 限定保底——僅在三組 Hash 皆未命中，且確認已綁定顏色輸出（`@o0 != 0`，排除陰影／純深度 Pass）與 2D 貼圖 SRV（`ps->srv_type(0) > 0 && ps-t0->height > 0`、`ps->srv_type(1) > 0 && ps-t1->height > 0`，排除非貼圖 Buffer 且避免誤用會回傳 `filter_index == 0` 的無 `@` 語法）時，才保底綁定 `ps-t0`（Diffuse）與 `ps-t1`（Flat Normal），由 EFMI `API.ini` 原生 `SnapshotInitialTextures`／`RestoreInitialTextures` 自動還原。
+  - 同步更新本機 `artifacts/EndfieldAnimationImporter/mod/Ryu Endmin EFMI/mod.ini`（依使用者指示僅更新此指定檔案，不動其餘 `mod/`）並重編部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json` 與 `docs/updateInfo.md` 至 `4.16.2`。
+- 通過 `4.16.2` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`efmi_bridge_tests`、`external_mesh_tests`）、Ryu 資產引用檢查與部署檔案 SHA-256 核對（尚未於遊戲中／低紋理品質下實機驗證）。
+- 4.16.1 回退檔位於 `artifacts/rollback/4.16.1`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.16.1（2026-12-15）
+
+- 升級**「足部吸附（足交）」為腳底平面防穿模壓彎＋雙點通道對齊**，解決單點吸附容易使陰莖斜插穿透腳掌／鞋底的問題（`src/mouth_contact.h`、`src/mouth_contact_runtime.inc`、`src/preset_settings.h`、`src/paired_runtime.inc`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/runtime_simulation_tests.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`README.md`、`README.en.md`、`README.ja.md`、`module.json`）：
+  - **單腳踩貼面防穿模壓彎（`SolveFootContact`）**：將腳底視為不可穿透平面（以「腳底防穿模間距」控制骨線至表面的總安全厚度，預設 `4.2 cm`，範圍 `0.0～12.0 cm`），採用精確球面—平面交點投影讓陰莖在不變形的前提下順著腳底板彎折貼平於外側，杜絕穿進腳掌或鞋底；3D 綠點亦即時反映調整後的腳底表面高度。
+  - **雙腳夾道雙點通道對齊與窄腳踝微張**：改以「腳跟中點 → 腳趾中點」整條線段方向與中線對齊，使陰莖平行夾在雙腳之間而不斜插單側腳掌；當雙腳掌間距窄於安全夾縫時，自動透過可完整還原的腳踝微幅外翻（`Bip001_L/R_Foot`）撐出自然包覆縫隙。
+  - **自動模式區分面對面雙足 vs 併排踩踏，並提供個別角色參數控制**：自動模式新增雙足法線相向判斷（面對面夾緊走雙腳夾道，併排朝同方向踩踏走單腳平面防穿模）；於「足部吸附」底下新增 **「足交模式（自動／單腳踩貼面／雙腳夾道）」** 與 **「腳底防穿模間距（cm）」**，兩者皆納入 `Presets::Attachments`（`foot_mode`、`foot_clearance_cm`）依配對動畫與互動角色分別保存、支援群P分身與配對 ZIP 匯出／匯入，並完全相容舊版存檔。
+  - 同步更新三語翻譯、三語 README，並重編部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/`、`docs/updateInfo.md` 與三語 README 至 `4.16.1`。
+- 通過 `4.16.1` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`breast_physics_tests`、`panel_layout_tests`、`language_tests`、`pose_math_tests`、`runtime_simulation_tests`）、5 項 C++ 回歸測試（含單腳穿透壓彎零穿模數學驗證、雙腳通道平行對齊＋窄踝外張驗證、自動面對面 vs 併排踩踏判斷與個別角色參數讀寫測試）、4 項 Node UI／語系測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.16.0 回退檔位於 `artifacts/rollback/4.16.0`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.16.0（2026-12-15）
+
+- 新增**「足部吸附（足交）」與「腋部吸附（腋交）」**完整支援，所有目標與偏移皆依配對動畫與個別角色獨立保存（`src/mouth_contact.h`、`src/mouth_contact_runtime.inc`、`src/breast_physics_runtime.inc`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`src/runtime_simulation_tests.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`README.md`、`README.en.md`、`README.ja.md`、`module.json`）：
+  - **足部吸附（`foot`）**：自動讀取左右腳踝／腳趾／小腿骨架計算腳心位置與腳底法線；雙腳心距離 `<= 18 cm` 自動鎖定雙腳夾道中心，分開時自動切換至離陰莖中段較近的單側腳心（含遲滯防抖），並以整根軸線平滑對準與中段相對速度驅動快感累積、高潮表情、人聲、濕滑摩擦音與體外射精（主動搓動與被動抽插皆支援）；接觸摩擦與高潮階段同步套用可完全還原的**腳趾動態微蜷**（`Bip001_L/R_Toe0`）。
+  - **腋部吸附（`armpit`）**：自動讀取上胸椎、頭部與左右上臂骨架計算腋窩凹槽定位點並自動鎖定較近側（左腋／右腋，含遲滯防抖），以整根軸線平滑對準並完整連動快感、高潮表情、人聲、摩擦音與體外射精；接觸期間透過 `PaizuriTouchState::sideMask` 自動驅動**同側胸部**往內側擠壓與抽插彈性回彈（即使未開「胸部晃動」主開關亦會自動觸發）。
+  - **個別角色參數保存與向下相容**：`MouthContact::AttachmentOffsets` 擴充至 7 組（`mouth` / `pelvis` / `left_hand` / `right_hand` / `chest` / `foot` / `armpit`），`Presets::Attachments::Read` 完整相容舊版 4 列、5 列與新版 7 列存檔；遊戲內面板、網頁 UI 與 3D 綠點定位預覽皆同步支援，並隨配對動畫各角色分別保存、支援群P分身與 ZIP 匯出／匯入。
+  - 同步更新三語翻譯、三語 README，並重編部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/`、`docs/updateInfo.md` 與三語 README 至 `4.16.0`。
+- 通過 `4.16.0` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`breast_physics_tests`、`panel_layout_tests`、`language_tests`、`pose_math_tests`、`runtime_simulation_tests`）、5 項 C++ 回歸測試（含雙足／單足自動判斷、左／右腋自動判斷、7 列 JSON 讀寫與雙角色各自保存足交／腋交參數測試）、4 項 Node UI／語系測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.15.2 回退檔位於 `artifacts/rollback/4.15.2`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
+## 4.15.2（2026-12-15）
+
+- 修復**胸手吸附開關與手胸黏貼點未存入各自角色配對參數**的問題（`src/preset_settings.h`、`src/diagnostic.cpp`、`src/paired_runtime.inc`、`src/breast_physics_runtime.inc`、`src/mouth_contact_runtime.inc`、`src/group_playback.inc`、`src/overlay_panel.cpp`、`src/panel_layout_tests.cpp`、`src/runtime_simulation_tests.cpp`、`ui/index.html`、`README.md`、`README.en.md`、`README.ja.md`、`module.json`）：
+  - **併入角色配對的吸附設定（`Presets::Attachments`）**：將 `hand_touch_partner`、`hand_touch_controlled`、`hand_palm_pos`、`hand_offset_cm` 納入每個配對動畫與各角色校準條目的 `attachment`／`ryu_attachment`（向下相容未含此欄位的舊版存檔，讀取時自動回退至預設值 `false / false / 85% / [0,0,0]`）；不再以全域設定互相覆蓋。
+  - **儲存、切換、播放、群P 與 ZIP 分享全面同步**：透過「匯出成配對動畫」、「新增支援當前角色」、「更新當前角色參數」可依配對與互動角色分別保存；切換配對／角色或按下小鍵盤 `1～9` 播放時自動套用對應角色的手胸設定；群P 模式各分身亦各自保留所屬配對與角色的手胸參數（不再被主控全域覆蓋）；已配對動畫 ZIP 匯出／匯入自動保留這些欄位；「還原吸附預設」一鍵重置目前配對與角色的手胸開關與偏移。
+  - **同步更新三語使用手冊與本機部署**：補上 `README.md`／`README.en.md`／`README.ja.md` 的角色配對保存說明，並同步重編部署 `Endfield.Interaction.dll`、`EAI.Launcher.exe`、`module.json`、`ui/index.html`、`docs/updateInfo.md` 與三語 README 至 `4.15.2`。
+- 通過 `4.15.2` Release 編譯（`Endfield.Interaction.dll`、`EAI.Launcher.exe`、`breast_physics_tests`、`panel_layout_tests`、`language_tests`、`runtime_simulation_tests`、`eml_connection_tests`）、5 項 C++ 回歸測試（含舊版 4 列 JSON 相容、雙角色不同手胸開關與黏貼偏移獨立保存／切換套用與 `ResetDraftAttachment()` 重置測試）、4 項 Node UI／翻譯測試與部署檔案 SHA-256 核對（尚未於遊戲實機驗證）。
+- 4.15.1 回退檔位於 `artifacts/rollback/4.15.1`（排除 `mod/`、快取、個人工作台設定與日誌）。
+
 ## 4.15.1（2026-12-15）
 
 - 新增**胸部與手部黏貼點微調滑條**（位於「吸附設定 → 胸部吸附」底下，修改 `src/breast_physics.h`、`src/breast_physics_runtime.inc`、`src/group_playback.inc`、`src/overlay_panel.h`、`src/overlay_panel.cpp`、`src/diagnostic.cpp`、`ui/index.html`、`ui/translations.tsv`、`src/language_catalog.h`、`ui/language-catalog.js`、`src/breast_physics_tests.cpp`、`src/panel_layout_tests.cpp`、`module.json`）：

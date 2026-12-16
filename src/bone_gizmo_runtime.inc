@@ -265,12 +265,15 @@ void PumpBoneGizmo() {
     }
 
     frame.boneLabel = selBone.info.name == "@root" ? "Root" : selBone.info.name;
+    frame.boneKey = selBone.info.key;
+    frame.boneActor = actor;
     float centerDepth = 1.5f;
     frame.centerVisible = BoneGizmo::ProjectPoint(camSnap.view, camSnap.proj, selPos, frame.centerX, frame.centerY, centerDepth);
     if (frame.centerVisible) {
      const float radius = BoneGizmo::ComputeGizmoRadius(selBone.info.name, centerDepth);
+     frame.gizmoRadius = radius;
      const bool isPosMode = (activeField >= 0 && activeField <= 2);
-     BoneGizmo::BuildGizmoRings(camSnap.view, camSnap.proj, selPos, selRot, radius, activeField, frame.ringSegments);
+     BoneGizmo::BuildGizmoRings(camSnap.view, camSnap.proj, selPos, selRot, radius, activeField, frame.ringSegments, &frame.ringBasis);
      BoneGizmo::BuildAxisArrows(camSnap.view, camSnap.proj, selPos, isPosMode ? posAxisRot : selRot, radius, activeField, frame.axisArrows);
     }
    }

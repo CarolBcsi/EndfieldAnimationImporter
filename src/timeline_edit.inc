@@ -11,7 +11,57 @@ std::shared_ptr<ImportedAnimation::Clip> SelectedTimelineClip(bool main=false){
 }
 bool SelectedTimelineActive(bool main=false){auto clip=SelectedTimelineClip(main);auto playing=main?pose.controlledClip:pose.clip;return clip&&pose.pins&&playing&&pose.mode==Mode::Custom&&playing->id==clip->id&&!(main?pose.mainStopped:pose.partnerStopped);}
 void StoreTimeline(bool main){if(pendingSelectionStop||!SelectedTimelineActive(main))return;auto& d=DraftTimeline(main);auto seek=main?pendingMainSeek:pendingSeek;d.time=seek?std::clamp(*seek,0.f,SelectedTimelineClip(main)->duration):(main?pose.mainTime:pose.clipTime);d.start=main?pose.mainStart:pose.rangeStart;d.end=main?pose.mainEnd:pose.rangeEnd;d.loop=main?pose.mainRangeLoop:pose.rangeLoop;}
-Presets::Json TimelineJson(bool main=false){auto clip=SelectedTimelineClip(main);StoreTimeline(main);auto& d=DraftTimeline(main);return {{"id",clip?clip->id:std::string{}},{"name",clip?clip->name:std::string{}},{"duration",clip?clip->duration:0.f},{"time",d.time},{"start",d.start},{"end",d.end},{"loop",d.loop},{"paused",!SelectedTimelineActive(main)||(main?pose.mainPaused:pose.clipPaused)},{"active",SelectedTimelineActive(main)}};}
+Presets::Json TimelineJson(bool main=false){auto clip=SelectedTimelineClip(main);StoreTimeline(main);auto& d=DraftTimeline(main);return {{"id",clip?clip->id:std::string{}},{"name",clip?clip->name:std::string{}},{"duration",clip?clip->duration:0.f},{"time",d.time},{"start",d.start},{"end",d.end},{"loop",d.loop},{"paused",!SelectedTimelineActive(main)||(main?pose.mainPaused:pose.clipPaused)},{"active",SelectedTimelineActive(main)},{"climax_times",clip?clip->climaxTimes:std::vector<float>{}}};}
+bool SaveClipClimaxTimes(const ImportedAnimation::Clip& clip){
+#ifdef INTERACTION_NO_OVERLAY
+ (void)clip;
+ return true;
+#else
+ try{
+  auto base=PanelSettingsPath();if(base.empty())return false;
+  auto path=base.parent_path()/L"Animations"/(clip.id+".json");
+  if(!std::filesystem::is_regular_file(path))return false;
+  Presets::Json data;
+  {std::ifstream in(path,std::ios::binary);data=Presets::Json::parse(in,nullptr,false);}
+  if(!data.is_object())return false;
+  if(clip.climaxTimes.empty())data.erase("climax_times");
+  else data["climax_times"]=clip.climaxTimes;
+  auto temp=path;temp+=L".tmp";
+  {std::ofstream out(temp,std::ios::binary|std::ios::trunc);out<<data.dump();out.flush();if(!out.good())return false;}
+  return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+ }catch(...){return false;}
+#endif
+}
+bool EditClimaxCue(bool add,bool main){
+ auto clip=SelectedTimelineClip(main);
+ if(!clip)return false;
+ StoreTimeline(main);
+ const float t=std::clamp(DraftTimeline(main).time,0.f,clip->duration);
+ auto other=SelectedTimelineClip(!main);
+ auto fmtSec=[](float s){
+  char buf[32]{};
+  std::snprintf(buf,sizeof(buf),"%.2f",double(s));
+  return std::string(buf);
+ };
+ if(add){
+  if(!ImportedAnimation::AddClimaxTime(clip->climaxTimes,t,clip->duration))return false;
+  SaveClipClimaxTimes(*clip);
+  if(other&&other!=clip&&t<=other->duration+0.05f){
+   ImportedAnimation::AddClimaxTime(other->climaxTimes,std::clamp(t,0.f,other->duration),other->duration);
+   SaveClipClimaxTimes(*other);
+  }
+  panelStatus="已增加高潮點位："+fmtSec(t)+" 秒";
+  return true;
+ }
+ float removed=0.f;
+ if(!ImportedAnimation::RemoveClimaxTime(clip->climaxTimes,t,removed))return false;
+ SaveClipClimaxTimes(*clip);
+ if(other&&other!=clip&&ImportedAnimation::RemoveClimaxTimeNear(other->climaxTimes,removed,0.50f)){
+  SaveClipClimaxTimes(*other);
+ }
+ panelStatus="已刪除高潮點位："+fmtSec(removed)+" 秒";
+ return true;
+}
 void QueueCalibrationPreview(bool paused,bool main=false){StoreTimeline();StoreTimeline(true);if(syncAnimations&&SelectedTimelineClip(main)&&SelectedTimelineClip(!main))DraftTimeline(!main).time=std::clamp(DraftTimeline(main).time,0.f,SelectedTimelineClip(!main)->duration);calibrationMode=true;pendingPreviewPaused=paused;pendingPreviewMain=main;pendingPreview=hook!=0;pendingTimeline=paused;}
 void SelectCalibrationAnimation(bool main=false){
  ApplyKnownPairOnSourceSelection();

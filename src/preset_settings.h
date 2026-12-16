@@ -14,7 +14,29 @@ struct Attachments {
  MouthContact::Attachment target=MouthContact::Attachment::Off;
  MouthContact::AttachmentOffsets offsets{};
  int volume=100;
- Json Encode()const{return {{"target",MouthContact::AttachmentKey(target)},{"offsets_cm",offsets},{"volume",volume}};}
+ bool handTouchPartner=false;
+ bool handTouchControlled=false;
+ float handPalmPosPct=85.f;
+ std::array<float,3> handOffsetCm{0.f,0.f,0.f};
+ int footMode=0; // 0 = auto, 1 = single sole plane, 2 = double-foot channel
+ float footClearanceCm=4.2f;
+ std::array<float,3> footRotDeg{0.f,0.f,0.f}; // Pitch (heel-toe), Roll (inner-outer), Yaw (spin)
+ MouthContact::AttachmentOffset footDoubleOffsetCm{0.f,0.f,0.f}; // Dedicated double-foot arch pass-through offset (cm)
+ Json Encode()const{
+  return {
+   {"target",MouthContact::AttachmentKey(target)},
+   {"offsets_cm",offsets},
+   {"volume",volume},
+   {"hand_touch_partner",handTouchPartner},
+   {"hand_touch_controlled",handTouchControlled},
+   {"hand_palm_pos",handPalmPosPct},
+   {"hand_offset_cm",handOffsetCm},
+   {"foot_mode",footMode},
+   {"foot_clearance_cm",footClearanceCm},
+   {"foot_rot_deg",footRotDeg},
+   {"foot_double_offset_cm",footDoubleOffsetCm}
+  };
+ }
  static std::optional<Attachments> Read(const Json& j){
   Attachments settings;
   const auto key=j.at("target").get<std::string>();
@@ -30,8 +52,64 @@ struct Attachments {
    if(!offsets[row].is_array()||offsets[row].size()!=3)return {};
    for(size_t axis=0;axis<3;++axis){
     const auto value=offsets[row][axis].get<float>();
-    if(!std::isfinite(value)||std::abs(value)>MouthContact::AttachmentOffsetLimits[axis])return {};
+    if(!std::isfinite(value)||std::abs(value)>MouthContact::AttachmentOffsetLimit(row,int(axis)))return {};
     settings.offsets[row][axis]=value;
+   }
+  }
+  if(j.contains("hand_touch_partner")){
+   if(!j["hand_touch_partner"].is_boolean())return {};
+   settings.handTouchPartner=j["hand_touch_partner"].get<bool>();
+  }
+  if(j.contains("hand_touch_controlled")){
+   if(!j["hand_touch_controlled"].is_boolean())return {};
+   settings.handTouchControlled=j["hand_touch_controlled"].get<bool>();
+  }
+  if(j.contains("hand_palm_pos")){
+   if(!j["hand_palm_pos"].is_number())return {};
+   const float value=j["hand_palm_pos"].get<float>();
+   if(!std::isfinite(value)||value<0.f||value>150.f)return {};
+   settings.handPalmPosPct=value;
+  }
+  if(j.contains("hand_offset_cm")){
+   const auto& handOffsets=j["hand_offset_cm"];
+   if(!handOffsets.is_array()||handOffsets.size()!=3)return {};
+   for(size_t axis=0;axis<3;++axis){
+    if(!handOffsets[axis].is_number())return {};
+    const float value=handOffsets[axis].get<float>();
+    if(!std::isfinite(value)||std::abs(value)>8.f)return {};
+    settings.handOffsetCm[axis]=value;
+   }
+  }
+  if(j.contains("foot_mode")){
+   if(!j["foot_mode"].is_number_integer())return {};
+   const int mode=j["foot_mode"].get<int>();
+   if(mode<0||mode>2)return {};
+   settings.footMode=mode;
+  }
+  if(j.contains("foot_clearance_cm")){
+   if(!j["foot_clearance_cm"].is_number())return {};
+   const float value=j["foot_clearance_cm"].get<float>();
+   if(!std::isfinite(value)||value<MouthContact::FootClearanceMinCm||value>MouthContact::FootClearanceMaxCm)return {};
+   settings.footClearanceCm=value;
+  }
+  if(j.contains("foot_rot_deg")){
+   const auto& rot=j["foot_rot_deg"];
+   if(!rot.is_array()||rot.size()!=3)return {};
+   for(size_t axis=0;axis<3;++axis){
+    if(!rot[axis].is_number())return {};
+    const float value=rot[axis].get<float>();
+    if(!std::isfinite(value)||std::abs(value)>180.f)return {};
+    settings.footRotDeg[axis]=value;
+   }
+  }
+  if(j.contains("foot_double_offset_cm")){
+   const auto& dbl=j["foot_double_offset_cm"];
+   if(!dbl.is_array()||dbl.size()!=3)return {};
+   for(size_t axis=0;axis<3;++axis){
+    if(!dbl[axis].is_number())return {};
+    const float value=dbl[axis].get<float>();
+    if(!std::isfinite(value)||std::abs(value)>MouthContact::FootAttachmentOffsetLimits[axis])return {};
+    settings.footDoubleOffsetCm[axis]=value;
    }
   }
   return settings;

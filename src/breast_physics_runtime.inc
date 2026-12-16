@@ -8,6 +8,7 @@ struct VrHandTouchState {
 struct PaizuriTouchState {
  bool active=false;
  void* targetRoot=nullptr;
+ int sideMask=3; // bit 0 = right breast (+1), bit 1 = left breast (-1), 3 = both
  float engagement=0.f;
  float impactImpulse=0.f;
  PoseMath::Vector3 relativeVel{};
@@ -144,7 +145,7 @@ std::string BreastTarget(bool* outCheckMain=nullptr){
 }
 #include "breast_physics_hooks.inc"
 std::string BreastDiagnostics(){return "動畫回呼："+std::to_string(breastHooks.calls[0])+" / "+std::to_string(breastHooks.calls[1])+" / "+std::to_string(breastHooks.calls[2])+" · 配角回呼："+std::to_string(breastHooks.matched)+" · 重播："+std::to_string(breast.replays)+" · 角度："+std::to_string(breast.outputDegrees)+" · ΔY (cm): "+std::to_string(-breast.actualDropCm);}
-Presets::Json BreastJson(){auto characters=Presets::Json::array();for(auto& [key,p]:BreastDefaults().items())if(p.value("enabled",true))characters.push_back({{"id",key},{"name",p.value("name",key)}});return {{"enabled",breast.enabled},{"automatic",breast.automatic},{"automatic_main",breast.automaticMain},{"hand_touch",breast.AnyHandTouch()},{"hand_touch_partner",breast.handTouchPartner},{"hand_touch_controlled",breast.handTouchControlled},{"hand_palm_pos",breast.handPalmPosPct},{"hand_offset_cm",breast.handOffsetCm},{"manual",breast.manual},{"status",breast.status},{"diagnostic",BreastDiagnostics()},{"output_degrees",breast.outputDegrees},{"hooks_ready",breastHooks.ready},{"replays",breast.replays},{"characters",characters}};}
+Presets::Json BreastJson(){auto characters=Presets::Json::array();for(auto& [key,p]:BreastDefaults().items())if(p.value("enabled",true))characters.push_back({{"id",key},{"name",p.value("name",key)}});const auto att=AttachmentSettings(workflow.draft);return {{"enabled",breast.enabled},{"automatic",breast.automatic},{"automatic_main",breast.automaticMain},{"hand_touch",att.handTouchPartner||att.handTouchControlled},{"hand_touch_partner",att.handTouchPartner},{"hand_touch_controlled",att.handTouchControlled},{"hand_palm_pos",att.handPalmPosPct},{"hand_offset_cm",att.handOffsetCm},{"manual",breast.manual},{"status",breast.status},{"diagnostic",BreastDiagnostics()},{"output_degrees",breast.outputDegrees},{"hooks_ready",breastHooks.ready},{"replays",breast.replays},{"characters",characters}};}
 bool ReadPalmSample(void* hand,void* finger1,void* finger2,void* finger4,void* finger21,void* finger22,float palmPosPct,PoseMath::Vector3& outPos,float& outGrip,PoseMath::Vector3& outDir){
  outGrip=0.f;outDir={};
  PoseMath::Vector3 hPos{};
@@ -276,8 +277,10 @@ void PumpBreast(float dt){
  if(paizuriMatches||paizuriSettling){
   const float pLimit=std::max(limit,0.55f);
   const float pImpact=paizuriMatches?paizuriTouch.impactImpulse:0.f;
-  breast.paizuriR.Step(+1.f,paizuriMatches,paizuriMatches?paizuriTouch.engagement:0.f,frame,breast.lever,paizuriTouch.relativeVel,dt,pLimit,paizuriAngR,paizuriShiftR,pImpact);
-  breast.paizuriL.Step(-1.f,paizuriMatches,paizuriMatches?paizuriTouch.engagement:0.f,frame,breast.lever,paizuriTouch.relativeVel,dt,pLimit,paizuriAngL,paizuriShiftL,pImpact);
+  const bool pRight=paizuriMatches&&((paizuriTouch.sideMask&1)!=0);
+  const bool pLeft=paizuriMatches&&((paizuriTouch.sideMask&2)!=0);
+  breast.paizuriR.Step(+1.f,pRight,pRight?paizuriTouch.engagement:0.f,frame,breast.lever,paizuriTouch.relativeVel,dt,pLimit,paizuriAngR,paizuriShiftR,pRight?pImpact:0.f);
+  breast.paizuriL.Step(-1.f,pLeft,pLeft?paizuriTouch.engagement:0.f,frame,breast.lever,paizuriTouch.relativeVel,dt,pLimit,paizuriAngL,paizuriShiftL,pLeft?pImpact:0.f);
  }
  PoseMath::Vector3 handCupAngR{},handCupAngL{},handCupShiftR{},handCupShiftL{};
  const bool handCupSettling=BreastPhysics::Length(breast.handCupR.angle)>1e-4f||BreastPhysics::Length(breast.handCupR.shift)>1e-5f||

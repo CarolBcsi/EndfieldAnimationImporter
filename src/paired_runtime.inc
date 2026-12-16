@@ -50,7 +50,17 @@ bool SavePairedDraft(bool add){
  if(Presets::ValidCharacter(lastControlled))workflow.draft.controlled=lastControlled;
  workflow.draft.grip=gripTarget;workflow.draft.bones=boneTarget;workflow.draft.support=supportTarget;workflow.draft.controlledSupport=controlledSupport;
  if(!operatorWhitelist.Allows(workflow.draft.target)){panelStatus="此角色不在生成角色白名單中";return false;}if(!add&&pairedAnimations.pairs.size()>=1024){panelStatus="配對動畫數量已達上限";return false;}if(!DraftSourcesValid()){panelStatus="動畫缺失或主控不符，請重新選擇對應動畫";return false;}Presets::Entry validated;if(!Workflow::ReadEntry(Workflow::EntryJson(workflow.draft),validated)){panelStatus="設定無效";return false;}
- if(!validated.attachment)validated.attachment=legacyAttachmentDefaults;
+ if(!validated.attachment){
+  validated.attachment=legacyAttachmentDefaults;
+  if(validated.ryuAttachment){
+   validated.attachment->handTouchPartner=validated.ryuAttachment->handTouchPartner;
+   validated.attachment->handTouchControlled=validated.ryuAttachment->handTouchControlled;
+   validated.attachment->handPalmPosPct=validated.ryuAttachment->handPalmPosPct;
+   validated.attachment->handOffsetCm=validated.ryuAttachment->handOffsetCm;
+   validated.attachment->footMode=validated.ryuAttachment->footMode;
+   validated.attachment->footClearanceCm=validated.ryuAttachment->footClearanceCm;
+  }
+ }
  auto before=pairedAnimations;auto draftBefore=workflow.draft;auto match=DraftPair();bool updating=match&&pairedAnimations.Has(match->id,validated.controlled,validated.target);
  if(add){if(!match||!(updating?pairedAnimations.Update(match->id,validated):pairedAnimations.Add(match->id,validated))){panelStatus="尚未建立配對動畫或來源不符";return false;}workflow.draft.pairId=match->id;}
  else{if(match){panelStatus="此配對動畫已存在，請新增支援當前角色";return false;}workflow.draft.pairId=pairedAnimations.Create(validated,PairName(validated));}

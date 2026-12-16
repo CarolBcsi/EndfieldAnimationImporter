@@ -60,6 +60,17 @@ struct GizmoArrow {
  bool active = false;
  bool isScale = false;
  bool isAxle = false;
+ // World-space length represented by the drawable arrow/bar; overview ticks are draggable too.
+ float worldLength = 0.f;
+ bool overviewTick = false;
+};
+
+// Projected unit basis of one rotation ring, in top-left normalized screen space relative to the ring
+// center. +U is the ring point at angle 0, +V is the ring point at +90 degrees; dragging rotates +U toward +V.
+struct RingBasis {
+ bool valid = false;
+ float ux = 0.f, uy = 0.f;
+ float vx = 0.f, vy = 0.f;
 };
 
 struct PreviewFrame {
@@ -68,11 +79,43 @@ struct PreviewFrame {
  float centerX = 0.f, centerY = 0.f;
  int activeField = -1; // -1=overview, 0..2=pos XYZ, 3..5=rot XYZ, 6..8=scale XYZ
  std::string boneLabel;
+ std::string boneKey;
+ int boneActor = 0;
+ float gizmoRadius = 0.f;
+ std::array<RingBasis, 3> ringBasis{};
  std::vector<BoneLink> links;
  std::vector<BoneJoint> joints;
  std::vector<GizmoSegment> ringSegments;
  std::vector<GizmoArrow> axisArrows;
 };
+
+// Resolves the field selected by an axis hotkey. activeField is -1 (overview) or 0..8.
+// Direct keys keep the active mode (position/rotation/scale); cycling advances the current axis.
+// mode is the remembered mode used when activating from overview. outMode receives the new mode.
+inline int GizmoAxisSelection(int activeField, int requestedAxis, int mode, bool cycle, int& outMode) {
+ mode = std::clamp(mode, 0, 2);
+ const bool fieldActive = activeField >= 0 && activeField <= 8;
+ if (fieldActive) mode = activeField / 3;
+ int axis = std::clamp(requestedAxis, 0, 2);
+ if (cycle) axis = ((fieldActive ? activeField % 3 : axis) + 1) % 3;
+ outMode = mode;
+ return mode * 3 + axis;
+}
+
+// Resolves the field selected by a mode hotkey. activeField is -1 (overview) or 0..8.
+// Direct keys select requestedMode (0 position, 1 rotation, 2 scale) and keep the
+// active/remembered axis; cycling advances the current mode and keeps the axis.
+// axis is the remembered axis used from overview; outAxis receives the new axis.
+inline int GizmoModeSelection(int activeField, int requestedMode, int axis, bool cycle, int& outAxis) {
+ requestedMode = std::clamp(requestedMode, 0, 2);
+ axis = std::clamp(axis, 0, 2);
+ const bool fieldActive = activeField >= 0 && activeField <= 8;
+ if (fieldActive) axis = activeField % 3;
+ int mode = requestedMode;
+ if (cycle) mode = ((fieldActive ? activeField / 3 : mode) + 1) % 3;
+ outAxis = axis;
+ return mode * 3 + axis;
+}
 
 // Column-major Unity Matrix4x4 (m[col*4 + row]) projection to top-left normalized screen [0..1].
 inline bool ProjectPoint(const EaiVr::UnityMatrix4x4& view,
@@ -250,8 +293,10 @@ inline void BuildGizmoRings(const EaiVr::UnityMatrix4x4& view,
                             const PoseMath::Quaternion& basisRot,
                             float radius,
                             int activeField,
-                            std::vector<GizmoSegment>& outSegments) {
+                            std::vector<GizmoSegment>& outSegments,
+                            std::array<RingBasis, 3>* outBasis = nullptr) {
  outSegments.clear();
+ if (outBasis) *outBasis = {};
  PoseMath::Quaternion q = basisRot;
  if (!PoseMath::Normalize(q)) q = {};
  float centerX = 0.f, centerY = 0.f, centerDepth = 0.f;
@@ -288,6 +333,15 @@ inline void BuildGizmoRings(const EaiVr::UnityMatrix4x4& view,
     center.z + u.z * ca + v.z * sa,
    };
    ok[i] = ProjectPoint(view, proj, wp, sx[i], sy[i], sd[i]);
+  }
+  if (outBasis && ok[0] && ok[kSteps / 4]) {
+   RingBasis basis{};
+   basis.valid = true;
+   basis.ux = sx[0] - centerX;
+   basis.uy = sy[0] - centerY;
+   basis.vx = sx[kSteps / 4] - centerX;
+   basis.vy = sy[kSteps / 4] - centerY;
+   (*outBasis)[axis] = basis;
   }
   for (int i = 0; i < kSteps; ++i) {
    if (!ok[i] || !ok[i + 1]) continue;
@@ -356,6 +410,7 @@ inline void BuildAxisArrows(const EaiVr::UnityMatrix4x4& view,
    arr.axis = axis;
    arr.active = (static_cast<int>(axis) == activeAxis);
    arr.isScale = isScaleMode;
+   arr.worldLength = len;
    outArrows.push_back(arr);
   }
  } else if (isRotMode) {
@@ -390,9 +445,228 @@ inline void BuildAxisArrows(const EaiVr::UnityMatrix4x4& view,
    arr.axis = axis;
    arr.active = false;
    arr.isAxle = true;
+   arr.worldLength = len;
+   arr.overviewTick = true;
    outArrows.push_back(arr);
   }
  }
+}
+
+struct GizmoHandlePick {
+ bool valid = false;
+ uint8_t part = 0; // 1 = rotation ring, 2 = axis arrow / scale bar / overview tick
+ uint8_t axis = 0;
+ int arrowIndex = -1;
+ float score = 0.f;
+};
+
+// Hit-test the draggable gizmo handles. Ring tolerances and axis tolerances are normalized ellipse radii,
+// tip tolerances give the arrow heads / scale squares a larger grab area. Axis handles are tested over the
+// outward part of the shaft so the pivot itself stays neutral.
+inline GizmoHandlePick PickGizmoHandleAtScreenPoint(const PreviewFrame& frame,
+                                                     float normX,
+                                                     float normY,
+                                                     float ringRadiusNormX,
+                                                     float ringRadiusNormY,
+                                                     float axisRadiusNormX,
+                                                     float axisRadiusNormY,
+                                                     float tipRadiusNormX,
+                                                     float tipRadiusNormY) {
+ GizmoHandlePick best{};
+ if (!frame.valid) return best;
+
+ if (ringRadiusNormX > 1e-6f && ringRadiusNormY > 1e-6f) {
+  for (const auto& seg : frame.ringSegments) {
+   const float x0 = seg.x0 / ringRadiusNormX, y0 = seg.y0 / ringRadiusNormY;
+   const float x1 = seg.x1 / ringRadiusNormX, y1 = seg.y1 / ringRadiusNormY;
+   const float px = normX / ringRadiusNormX, py = normY / ringRadiusNormY;
+   const float vx = x1 - x0, vy = y1 - y0;
+   const float lenSq = vx * vx + vy * vy;
+   if (lenSq < 1e-8f) continue;
+   const float t = std::clamp(((px - x0) * vx + (py - y0) * vy) / lenSq, 0.f, 1.f);
+   const float dx = (px - x0) - vx * t;
+   const float dy = (py - y0) - vy * t;
+   const float distSq = dx * dx + dy * dy;
+   if (distSq > 1.0f) continue;
+   const float score = std::sqrt(distSq) + 0.18f;
+   if (!best.valid || score < best.score) {
+    best.valid = true;
+    best.part = 1;
+    best.axis = seg.axis;
+    best.arrowIndex = -1;
+    best.score = score;
+   }
+  }
+ }
+
+ if (axisRadiusNormX > 1e-6f && axisRadiusNormY > 1e-6f) {
+  for (int i = 0; i < static_cast<int>(frame.axisArrows.size()); ++i) {
+   const auto& arrow = frame.axisArrows[static_cast<size_t>(i)];
+   if (arrow.isAxle && !arrow.overviewTick) continue; // rotation axle is not a drag handle
+   const float x0 = arrow.x0 / axisRadiusNormX, y0 = arrow.y0 / axisRadiusNormY;
+   const float x1 = arrow.x1 / axisRadiusNormX, y1 = arrow.y1 / axisRadiusNormY;
+   const float px = normX / axisRadiusNormX, py = normY / axisRadiusNormY;
+   const float sx0 = x0 + (x1 - x0) * 0.18f, sy0 = y0 + (y1 - y0) * 0.18f;
+   const float vx = x1 - sx0, vy = y1 - sy0;
+   const float lenSq = vx * vx + vy * vy;
+   float score = 1e9f;
+   if (lenSq > 1e-8f) {
+    const float t = std::clamp(((px - sx0) * vx + (py - sy0) * vy) / lenSq, 0.f, 1.f);
+    const float dx = (px - sx0) - vx * t;
+    const float dy = (py - sy0) - vy * t;
+    const float distSq = dx * dx + dy * dy;
+    if (distSq <= 1.0f) score = std::min(score, std::sqrt(distSq) - 0.05f);
+   }
+   if (tipRadiusNormX > 1e-6f && tipRadiusNormY > 1e-6f) {
+    const float tx = (normX - arrow.x1) / tipRadiusNormX;
+    const float ty = (normY - arrow.y1) / tipRadiusNormY;
+    const float tipDistSq = tx * tx + ty * ty;
+    if (tipDistSq <= 1.0f) score = std::min(score, std::sqrt(tipDistSq) * 0.6f - 0.20f);
+   }
+   if (score <= 1.0f && (!best.valid || score < best.score)) {
+    best.valid = true;
+    best.part = 2;
+    best.axis = arrow.axis;
+    best.arrowIndex = i;
+    best.score = score;
+   }
+  }
+ }
+ return best;
+}
+
+// Map a picked handle to the bone parameter field (0..2 pos, 3..5 rot, 6..8 scale).
+// Overview ticks translate by default; holding the scale modifier turns them into scale handles.
+inline int ResolveGizmoHandleField(const PreviewFrame& frame,
+                                   const GizmoHandlePick& pick,
+                                   bool scaleModifier) {
+ if (!pick.valid) return -1;
+ if (pick.part == 1) return 3 + static_cast<int>(pick.axis);
+ if (pick.part != 2) return -1;
+ if (pick.arrowIndex < 0 || pick.arrowIndex >= static_cast<int>(frame.axisArrows.size())) return -1;
+ const auto& arrow = frame.axisArrows[static_cast<size_t>(pick.arrowIndex)];
+ if (arrow.overviewTick) return (scaleModifier ? 6 : 0) + static_cast<int>(arrow.axis);
+ if (arrow.isScale) return 6 + static_cast<int>(arrow.axis);
+ if (arrow.isAxle) return -1;
+ return static_cast<int>(arrow.axis);
+}
+
+// Frozen drag state captured on mouse-down. Cursor coordinates are in owner-client pixels.
+struct GizmoDrag {
+ bool active = false;
+ int part = 0;
+ int field = -1;
+ int axis = -1;
+ std::string boneKey;
+ float startValue = 0.f;
+ int clientW = 0, clientH = 0;
+ // Ring drag: captured projected ring basis relative to center.
+ float centerX = 0.f, centerY = 0.f;
+ float ux = 0.f, uy = 0.f, vx = 0.f, vy = 0.f;
+ float prevAngle = 0.f, accumAngle = 0.f;
+ // Axis drag: captured screen direction and value scaling.
+ float startX = 0.f, startY = 0.f;
+ float dirX = 0.f, dirY = 0.f;
+ float valuePerPixel = 0.f;
+};
+
+inline bool BeginGizmoDrag(const PreviewFrame& frame,
+                           const GizmoHandlePick& pick,
+                           int field,
+                           float startValue,
+                           float clickX,
+                           float clickY,
+                           int clientW,
+                           int clientH,
+                           std::string boneKey,
+                           GizmoDrag& out) {
+ out = {};
+ if (!frame.valid || !pick.valid || field < 0 || field > 8 || clientW <= 16 || clientH <= 16 ||
+     boneKey.empty()) {
+  return false;
+ }
+ out.part = pick.part;
+ out.field = field;
+ out.axis = pick.axis;
+ out.boneKey = std::move(boneKey);
+ out.startValue = startValue;
+ out.clientW = clientW;
+ out.clientH = clientH;
+ if (pick.part == 1) {
+  const auto& basis = frame.ringBasis[pick.axis];
+  if (!basis.valid) return false;
+  out.centerX = frame.centerX * clientW;
+  out.centerY = frame.centerY * clientH;
+  out.ux = basis.ux * clientW;
+  out.uy = basis.uy * clientH;
+  out.vx = basis.vx * clientW;
+  out.vy = basis.vy * clientH;
+  const float a11 = out.ux * out.ux + out.uy * out.uy;
+  const float a12 = out.ux * out.vx + out.uy * out.vy;
+  const float a22 = out.vx * out.vx + out.vy * out.vy;
+  const float det = a11 * a22 - a12 * a12;
+  if (det < 1e-3f) return false;
+  const float dx = clickX - out.centerX, dy = clickY - out.centerY;
+  const float b1 = dx * out.ux + dy * out.uy;
+  const float b2 = dx * out.vx + dy * out.vy;
+  const float c = (b1 * a22 - b2 * a12) / det;
+  const float s = (a11 * b2 - a12 * b1) / det;
+  if (std::hypot(c, s) < 1e-5f) return false;
+  out.prevAngle = std::atan2(s, c);
+  out.accumAngle = 0.f;
+ } else if (pick.part == 2) {
+  if (pick.arrowIndex < 0 || pick.arrowIndex >= static_cast<int>(frame.axisArrows.size())) return false;
+  const auto& arrow = frame.axisArrows[static_cast<size_t>(pick.arrowIndex)];
+  if ((arrow.isAxle && !arrow.overviewTick) || arrow.worldLength <= 0.f) return false;
+  const float x0 = arrow.x0 * clientW, y0 = arrow.y0 * clientH;
+  const float x1 = arrow.x1 * clientW, y1 = arrow.y1 * clientH;
+  const float dx = x1 - x0, dy = y1 - y0;
+  const float len = std::hypot(dx, dy);
+  if (len < 6.f) return false;
+  out.dirX = dx / len;
+  out.dirY = dy / len;
+  out.startX = clickX;
+  out.startY = clickY;
+  const float worldPerPixel = arrow.worldLength / len;
+  // Position values are centimeters (0.01 m), scale values are unitless multipliers.
+  out.valuePerPixel = field < 3 ? worldPerPixel * 100.f : worldPerPixel;
+ } else {
+  return false;
+ }
+ out.active = true;
+ return true;
+}
+
+// Returns the unclamped raw value for the current cursor position. The panel clamps/rounds before applying.
+inline bool UpdateGizmoDrag(GizmoDrag& drag, float cursorX, float cursorY, float& outValue) {
+ if (!drag.active) return false;
+ if (drag.part == 1) {
+  const float a11 = drag.ux * drag.ux + drag.uy * drag.uy;
+  const float a12 = drag.ux * drag.vx + drag.uy * drag.vy;
+  const float a22 = drag.vx * drag.vx + drag.vy * drag.vy;
+  const float det = a11 * a22 - a12 * a12;
+  if (det < 1e-3f) return false;
+  const float dx = cursorX - drag.centerX, dy = cursorY - drag.centerY;
+  const float b1 = dx * drag.ux + dy * drag.uy;
+  const float b2 = dx * drag.vx + dy * drag.vy;
+  const float c = (b1 * a22 - b2 * a12) / det;
+  const float s = (a11 * b2 - a12 * b1) / det;
+  if (std::hypot(c, s) < 1e-5f) return false;
+  const float angle = std::atan2(s, c);
+  float delta = angle - drag.prevAngle;
+  while (delta > kPi) delta -= 2.f * kPi;
+  while (delta < -kPi) delta += 2.f * kPi;
+  drag.prevAngle = angle;
+  drag.accumAngle += delta;
+  outValue = drag.startValue + drag.accumAngle * (180.f / kPi);
+  return true;
+ }
+ if (drag.part == 2) {
+  const float param = (cursorX - drag.startX) * drag.dirX + (cursorY - drag.startY) * drag.dirY;
+  outValue = drag.startValue + param * drag.valuePerPixel;
+  return true;
+ }
+ return false;
 }
 
 } // namespace BoneGizmo

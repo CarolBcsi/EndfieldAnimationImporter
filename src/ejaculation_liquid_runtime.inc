@@ -1403,11 +1403,15 @@ bool UpdateLiquidD3DCustom() {
 }
 
 void PumpEjaculationLiquid(float dt) {
- // Auto-trigger ONLY at the end of climax burst (when burstLeft transitions active -> 0, synced with climaxBubble.wav)!
+ // Auto-trigger at the end of normal climax burst (synced with climaxBubble.wav),
+ // OR immediately on an animation climax cue marker (without double-firing when that burst ends).
  const bool climaxBurstNow = (ahegao.weights.burstLeft > 0.01f);
- if (!climaxBurstNow && liquidState.prevClimaxBurst && soundSettings.climaxLiquidLink) {
+ if (std::exchange(ahegao.cueLiquidPending, false) && soundSettings.climaxLiquidLink) {
+  TriggerEjaculationBurst("climax_cue");
+ } else if (!climaxBurstNow && liquidState.prevClimaxBurst && soundSettings.climaxLiquidLink && !ahegao.cueBurstActive) {
   TriggerEjaculationBurst("climax_end");
  }
+ if (!climaxBurstNow) ahegao.cueBurstActive = false;
  liquidState.prevClimaxBurst = climaxBurstNow;
 
  if (liquidState.triggerPending.exchange(false)) {

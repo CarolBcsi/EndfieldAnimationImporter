@@ -24,11 +24,17 @@ struct Entrance {
 };
 struct Probe {Vector3 base,tip;};
 
-enum class Attachment {Off,Mouth,Pelvis,LeftHand,RightHand,Chest};
-inline constexpr std::array<std::string_view,6> AttachmentKeys{"off","mouth","pelvis","left_hand","right_hand","chest"};
+enum class Attachment {Off,Mouth,Pelvis,LeftHand,RightHand,Chest,Foot,Armpit};
+inline constexpr std::array<std::string_view,8> AttachmentKeys{"off","mouth","pelvis","left_hand","right_hand","chest","foot","armpit"};
 inline std::string_view AttachmentKey(Attachment target){return AttachmentKeys[static_cast<size_t>(target)];}
 inline constexpr size_t AttachmentCount=AttachmentKeys.size()-1;
 inline constexpr std::array<float,3> AttachmentOffsetLimits{5,10,10};
+inline constexpr std::array<float,3> FootAttachmentOffsetLimits{20,25,25};
+inline constexpr float FootClearanceMinCm=-15.f,FootClearanceMaxCm=20.f;
+inline constexpr float AttachmentOffsetLimit(size_t targetIndex,int axis){
+ if(axis<0||axis>=3)return 0.f;
+ return targetIndex==5?FootAttachmentOffsetLimits[axis]:AttachmentOffsetLimits[axis];
+}
 inline constexpr unsigned long long AttachmentMarkerMs=5000;
 inline bool AttachmentMarkerVisible(unsigned long long now,unsigned long long expires){return now<expires;}
 using AttachmentOffset=std::array<float,3>;
@@ -247,13 +253,408 @@ inline ChestContactSample MeasureChestContact(const Probe& probe,Vector3 anchor,
  return out;
 }
 
-inline PoseMath::Quaternion AimRotation(Vector3 original,Vector3 aim){
+struct FootSoleFrame {
+ Vector3 heel{};
+ Vector3 toe{};
+ Vector3 center{};
+ AttachmentAxes axes{};
+};
+
+// Compute plantar sole frame & local axes for one foot.
+// Uses Bip001_Foot world rotation when available (Endfield Biped convention: -X = sole outward/down, +Y = heel->toe, +Z = right),
+// anchored at Toe0's outsole depth so both flat shoes and high heels start flush under the shoe sole instead of tilted along the shin.
+inline bool ComputeFootSoleFrame(Vector3 footPos,Vector3 toePos,bool hasCalf,Vector3 calfPos,
+                                 bool hasFootRot,PoseMath::Quaternion footWorldRot,
+                                 FootSoleFrame& out){
+ if(!Finite(footPos)||!Finite(toePos))return false;
+ if(hasFootRot&&PoseMath::Normalize(footWorldRot)){
+  Vector3 soleOut=PoseMath::Rotate(footWorldRot,{-1.f,0.f,0.f});
+  Vector3 up     =PoseMath::Rotate(footWorldRot,{ 0.f,1.f,0.f});
+  Vector3 right  =PoseMath::Rotate(footWorldRot,{ 0.f,0.f,1.f});
+  if(Normalize(soleOut)&&Normalize(up)&&Normalize(right)){
+   const Vector3 rel=Subtract(toePos,footPos);
+   const float dSole=Dot(rel,soleOut);
+   const float dFwd =Dot(rel,up);
+   if(dSole>0.01f&&dFwd>0.005f){
+    right=Cross(up,soleOut);
+    if(Normalize(right)){
+     soleOut=Cross(right,up);
+     if(Normalize(soleOut)){
+      const Vector3 soleOrigin=Add(footPos,Scale(soleOut,dSole));
+      out.heel=Add(soleOrigin,Scale(up,-0.035f));
+      out.toe =Add(soleOrigin,Scale(up,dFwd+0.065f));
+      out.center=PoseMath::Lerp(out.heel,out.toe,0.5f);
+      out.axes={right,up,soleOut};
+      return Finite(out.center)&&Finite(out.heel)&&Finite(out.toe);
+     }
+    }
+   }
+  }
+ }
+ auto up=Subtract(toePos,footPos);
+ if(!Normalize(up))return false;
+ Vector3 soleOut{};
+ bool hasNormal=false;
+ if(hasCalf&&Finite(calfPos)){
+  auto shin=Subtract(calfPos,footPos);
+  shin=Subtract(shin,Scale(up,Dot(shin,up)));
+  if(Normalize(shin)){
+   soleOut=Scale(shin,-1.f);
+   hasNormal=true;
+  }
+ }
+ if(!hasNormal){
+  Vector3 ref{0.f,1.f,0.f};
+  if(std::abs(Dot(up,ref))>0.9f)ref={0.f,0.f,1.f};
+  auto perp=Subtract(ref,Scale(up,Dot(ref,up)));
+  if(!Normalize(perp))return false;
+  soleOut=Scale(perp,-1.f);
+ }
+ auto right=Cross(up,soleOut);
+ if(!Normalize(right))return false;
+ soleOut=Cross(right,up);
+ if(!Normalize(soleOut))return false;
+ out.heel=footPos;
+ out.toe=toePos;
+ out.center=PoseMath::Lerp(footPos,toePos,0.55f);
+ out.axes={right,up,soleOut};
+ return Finite(out.center);
+}
+
+// Compute plantar sole center & local axes for one foot.
+// axes.up = heel->toe, axes.forward = sole outward (downward from foot), axes.right = lateral.
+inline bool FootSoleAnchor(Vector3 footPos,Vector3 toePos,bool hasCalf,Vector3 calfPos,
+                           Vector3& soleCenter,AttachmentAxes* axes=nullptr,
+                           bool hasFootRot=false,PoseMath::Quaternion footWorldRot={}){
+ FootSoleFrame frame{};
+ if(!ComputeFootSoleFrame(footPos,toePos,hasCalf,calfPos,hasFootRot,footWorldRot,frame))return false;
+ soleCenter=Add(frame.center,Scale(frame.axes.forward,0.018f));
+ if(axes)*axes=frame.axes;
+ return Finite(soleCenter);
+}
+
+// Automatically resolve double-foot clamp channel or nearest single foot sole.
+// footMode: 0 = auto (double when soles <= 20 cm apart AND facing each other), 1 = force single sole plane, 2 = force double-foot channel.
+// outActiveSide: 0 = double foot, -1 = left foot, +1 = right foot.
+struct FootGeometry {
+ bool valid=false;
+ bool isDouble=false;
+ int activeSide=0; // 0 = double, -1 = left, +1 = right
+ Vector3 anchor{}; // Preview/contact center (already offset & clearance-adjusted for single sole)
+ Vector3 boneMid{}; // Un-cleared bone center (offset applied) for plane distance math
+ Vector3 heel{}; // Heel endpoint (offset applied)
+ Vector3 toe{}; // Toe endpoint (offset applied)
+ AttachmentAxes axes{};
+ AttachmentAxes axesL{},axesR{};
+ bool hasL=false,hasR=false;
+ float solePairDist=1e9f;
+};
+
+inline void ApplyFootPlaneRotation(AttachmentAxes& axes,Vector3& heel,Vector3& toe,Vector3 pivot,
+                                   const std::array<float,3>& rotDeg){
+ constexpr float degToRad=0.017453292519943295f;
+ const float pitch=std::isfinite(rotDeg[0])?std::clamp(rotDeg[0],-180.f,180.f)*degToRad:0.f;
+ const float roll =std::isfinite(rotDeg[1])?std::clamp(rotDeg[1],-180.f,180.f)*degToRad:0.f;
+ const float yaw  =std::isfinite(rotDeg[2])?std::clamp(rotDeg[2],-180.f,180.f)*degToRad:0.f;
+ if(std::abs(pitch)<1e-5f&&std::abs(roll)<1e-5f&&std::abs(yaw)<1e-5f)return;
+ auto rotAxis=[](Vector3 axis,float rad)->PoseMath::Quaternion{
+  const float half=rad*0.5f,s=std::sin(half);
+  return {axis.x*s,axis.y*s,axis.z*s,std::cos(half)};
+ };
+ PoseMath::Quaternion q{};
+ if(std::abs(pitch)>=1e-5f)q=PoseMath::Multiply(rotAxis(axes.right,pitch),q);
+ const Vector3 up1=PoseMath::Rotate(q,axes.up);
+ if(std::abs(roll)>=1e-5f)q=PoseMath::Multiply(rotAxis(up1,roll),q);
+ const Vector3 fwd2=PoseMath::Rotate(q,axes.forward);
+ if(std::abs(yaw)>=1e-5f)q=PoseMath::Multiply(rotAxis(fwd2,yaw),q);
+ if(!PoseMath::Normalize(q))return;
+ axes.right=PoseMath::Rotate(q,axes.right);
+ axes.up=PoseMath::Rotate(q,axes.up);
+ axes.forward=PoseMath::Rotate(q,axes.forward);
+ Normalize(axes.right);Normalize(axes.up);Normalize(axes.forward);
+ heel=Add(pivot,PoseMath::Rotate(q,Subtract(heel,pivot)));
+ toe=Add(pivot,PoseMath::Rotate(q,Subtract(toe,pivot)));
+}
+
+inline bool BuildFootGeometry(bool hasL,Vector3 footL,Vector3 toeL,bool hasCalfL,Vector3 calfL,
+                              bool hasR,Vector3 footR,Vector3 toeR,bool hasCalfR,Vector3 calfR,
+                              bool hasProbeMid,Vector3 probeMid,int prevSide,int footMode,
+                              const AttachmentOffset& offsetCm,float clearanceMeters,
+                              FootGeometry& out,const std::array<float,3>& rotDeg={0.f,0.f,0.f},
+                              bool hasRotL=false,PoseMath::Quaternion rotL={},
+                              bool hasRotR=false,PoseMath::Quaternion rotR={},
+                              const AttachmentOffset& doubleOffsetCm={0.f,0.f,0.f}){
+ out=FootGeometry{};
+ FootSoleFrame frameL{},frameR{};
+ const bool okL=hasL&&ComputeFootSoleFrame(footL,toeL,hasCalfL,calfL,hasRotL,rotL,frameL);
+ const bool okR=hasR&&ComputeFootSoleFrame(footR,toeR,hasCalfR,calfR,hasRotR,rotR,frameR);
+ out.hasL=okL;out.hasR=okR;out.axesL=frameL.axes;out.axesR=frameR.axes;
+ if(!okL&&!okR)return false;
+ const Vector3 soleL=Add(frameL.center,Scale(frameL.axes.forward,0.018f));
+ const Vector3 soleR=Add(frameR.center,Scale(frameR.axes.forward,0.018f));
+ const AttachmentAxes axesL=frameL.axes,axesR=frameR.axes;
+ const float clearM=std::clamp(std::isfinite(clearanceMeters)?clearanceMeters:0.042f,
+                               FootClearanceMinCm*0.01f,FootClearanceMaxCm*0.01f);
+ bool useDouble=false;
+ if(okL&&okR){
+  out.solePairDist=Length(Subtract(frameR.center,frameL.center));
+  const float doubleThreshold=(prevSide==0)?0.23f:0.20f;
+  if(footMode==2)useDouble=true;
+  else if(footMode==1)useDouble=false;
+  else useDouble=(out.solePairDist<=doubleThreshold);
+ }
+ if(useDouble){
+  auto heelMid=PoseMath::Lerp(frameL.heel,frameR.heel,0.5f);
+  auto toeMid=PoseMath::Lerp(frameL.toe,frameR.toe,0.5f);
+  auto mid=PoseMath::Lerp(frameL.center,frameR.center,0.5f);
+  auto up=Subtract(toeMid,heelMid);
+  if(!Normalize(up)){
+   up=Add(axesL.up,axesR.up);
+   if(!Normalize(up))up=axesR.up;
+  }
+  auto across=Subtract(soleR,soleL);
+  across=Subtract(across,Scale(up,Dot(across,up)));
+  if(!Normalize(across)){
+   across=Add(axesL.right,axesR.right);
+   across=Subtract(across,Scale(up,Dot(across,up)));
+   if(!Normalize(across))across=axesR.right;
+  }
+  auto forward=Cross(across,up);
+  if(!Normalize(forward))forward=axesR.forward;
+  const auto soleSum=Add(axesL.forward,axesR.forward);
+  if(Length(soleSum)>0.1f&&Dot(forward,soleSum)<0.f){
+   forward=Scale(forward,-1.f);
+   across=Scale(across,-1.f);
+  }
+  auto right=Cross(up,forward);
+  if(!Normalize(right))right=across;
+  out.axes={right,up,forward};
+  // Double-foot mode uses its own dedicated arch-center offset (independent from single-foot offset & sole-plane rotation).
+  const Vector3 offVec=Subtract(OffsetAnchor({0,0,0},out.axes,doubleOffsetCm),{0,0,0});
+  out.heel=Add(heelMid,offVec);
+  out.toe=Add(toeMid,offVec);
+  out.boneMid=Add(mid,offVec);
+  out.anchor=out.boneMid;
+  out.isDouble=true;
+  out.activeSide=0;
+  out.valid=Finite(out.anchor)&&Finite(out.heel)&&Finite(out.toe);
+  return out.valid;
+ }
+ bool pickRight=okR;
+ if(okL&&okR){
+  if(hasProbeMid&&Finite(probeMid)){
+   const float dL=Length(Subtract(probeMid,Add(frameL.center,Scale(axesL.forward,clearM))));
+   const float dR=Length(Subtract(probeMid,Add(frameR.center,Scale(axesR.forward,clearM))));
+   const float bias=(prevSide==-1)?0.025f:(prevSide==1?-0.025f:0.f);
+   pickRight=(dR+bias)<dL;
+  }else if(prevSide==-1){
+   pickRight=false;
+  }
+ }
+ const FootSoleFrame& picked=pickRight?frameR:frameL;
+ out.axes=picked.axes;
+ const Vector3 offVec=Subtract(OffsetAnchor({0,0,0},picked.axes,offsetCm),{0,0,0});
+ out.heel=Add(picked.heel,offVec);
+ out.toe=Add(picked.toe,offVec);
+ out.boneMid=Add(picked.center,offVec);
+ ApplyFootPlaneRotation(out.axes,out.heel,out.toe,out.boneMid,rotDeg);
+ // Place surface anchor clearanceMeters outward along rotated sole normal (+out.axes.forward) from sole center.
+ out.anchor=Add(out.boneMid,Scale(out.axes.forward,clearM));
+ out.isDouble=false;
+ out.activeSide=pickRight?1:-1;
+ out.valid=Finite(out.anchor)&&Finite(out.heel)&&Finite(out.toe);
+ return out.valid;
+}
+
+inline bool FootAnchor(bool hasL,Vector3 footL,Vector3 toeL,bool hasCalfL,Vector3 calfL,
+                       bool hasR,Vector3 footR,Vector3 toeR,bool hasCalfR,Vector3 calfR,
+                       bool hasProbeMid,Vector3 probeMid,int prevSide,
+                       Vector3& anchor,AttachmentAxes* axes=nullptr,
+                       bool* outIsDouble=nullptr,int* outActiveSide=nullptr,
+                       AttachmentAxes* outAxesL=nullptr,AttachmentAxes* outAxesR=nullptr,
+                       int footMode=0,float clearanceMeters=0.042f){
+ FootGeometry geom{};
+ if(!BuildFootGeometry(hasL,footL,toeL,hasCalfL,calfL,hasR,footR,toeR,hasCalfR,calfR,
+                       hasProbeMid,probeMid,prevSide,footMode,AttachmentOffset{},clearanceMeters,geom))return false;
+ anchor=geom.anchor;
+ if(axes)*axes=geom.axes;
+ if(outIsDouble)*outIsDouble=geom.isDouble;
+ if(outActiveSide)*outActiveSide=geom.activeSide;
+ if(outAxesL&&geom.hasL)*outAxesL=geom.axesL;
+ if(outAxesR&&geom.hasR)*outAxesR=geom.axesR;
+ return true;
+}
+
+struct FootAimResult {
+ bool engaged=false;
+ bool penetrating=false;
+ Vector3 worldAimDirection{}; // Desired shaft direction (base -> desiredTip)
+ Vector3 contactPoint{}; // Representative contact point on sole/channel
+ float ankleSpreadRad=0.f; // Optional outward ankle roll in double-foot mode when soles are narrower than clearance
+};
+
+struct FootPlanePreview {
+ bool valid=false;
+ bool isDouble=false;
+ bool activeAlert=false;
+ struct Pt { float x=0.f,y=0.f; bool ok=false; };
+ int quadCount=0;
+ std::array<std::array<Pt,4>,2> quads{};
+ int gridCount=0;
+ std::array<std::array<Pt,2>,8> grids{};
+ Pt center{},boneCenter{},arrowTip{},axisStart{},axisEnd{};
+};
+
+// Solve single-foot sole-plane anti-clipping (guarantees shaft tip stays >= clearance on sole side, bending tangent to sole)
+// or double-foot arch-midpoint pass-through (aims shaft directly through the center point between both arches).
+inline FootAimResult SolveFootContact(const Probe& probe,const FootGeometry& geom,bool wasEngaged,float clearanceMeters){
+ FootAimResult res{};
+ if(!geom.valid||!Finite(probe.base)||!Finite(probe.tip))return res;
+ const Vector3 shaft=Subtract(probe.tip,probe.base);
+ const float shaftLen=Length(shaft);
+ if(!std::isfinite(shaftLen)||shaftLen<0.015f)return res;
+ const Vector3 shaftDir=Scale(shaft,1.f/shaftLen);
+ const float clearM=std::clamp(std::isfinite(clearanceMeters)?clearanceMeters:0.042f,
+                               FootClearanceMinCm*0.01f,FootClearanceMaxCm*0.01f);
+
+ // Closest point on the [heel, toe] segment to the shaft midpoint (used for single-foot proximity gating).
+ const Vector3 segVec=Subtract(geom.toe,geom.heel);
+ const float segLen=Length(segVec);
+ const Vector3 segDir=segLen>1e-4f?Scale(segVec,1.f/segLen):geom.axes.up;
+ const Vector3 probeMid=PoseMath::Lerp(probe.base,probe.tip,0.55f);
+
+ if(geom.isDouble){
+  // Double-foot pass-through: aim the shaft directly through the midpoint between both arches (geom.anchor)
+  // so whether both feet are side-by-side or soles-together, the shaft threads cleanly through the center arch gap.
+  const Vector3 archMid=geom.anchor;
+  const Vector3 toArch=Subtract(archMid,probe.base);
+  const float reach=Length(toArch);
+  if(!std::isfinite(reach))return res;
+  const float along=std::clamp(Dot(toArch,shaftDir),0.f,shaftLen);
+  const Vector3 closestOnShaft=Add(probe.base,Scale(shaftDir,along));
+  const float distToShaft=Length(Subtract(archMid,closestOnShaft));
+  const float maxDist=wasEngaged?0.18f:0.14f;
+  const float maxReach=shaftLen*(wasEngaged?1.55f:1.35f)+0.04f;
+  if(distToShaft>maxDist||reach>maxReach)return res;
+  Vector3 aimDir=shaftDir;
+  if(reach>=0.020f){
+   aimDir=Scale(toArch,1.f/reach);
+  }
+  // Reject extreme backwards flips (> ~78 deg from natural shaft orientation).
+  if(Dot(aimDir,shaftDir)<0.20f)return res;
+  res.engaged=true;
+  res.worldAimDirection=aimDir;
+  res.contactPoint=archMid;
+  // If soles are pinched closer together than 1.45 * clearance, gently roll ankles outward up to ~12 deg to open a cradle.
+  const float desiredGap=std::max(0.02f,clearM*1.45f);
+  if(geom.solePairDist<desiredGap&&desiredGap>0.01f){
+   const float deficit=std::clamp((desiredGap-geom.solePairDist)/desiredGap,0.f,1.f);
+   res.ankleSpreadRad=deficit*0.21f;
+  }
+  return res;
+ }
+
+ // Single-foot sole-plane anti-clipping:
+ // Treat sole plane at (geom.boneMid + normal * clearM) as an impenetrable barrier.
+ const Vector3 normal=geom.axes.forward;
+ const float tFoot=std::clamp(Dot(Subtract(probeMid,geom.heel),segDir),-0.05f,segLen+0.07f);
+ const Vector3 footSegPt=Add(geom.heel,Scale(segDir,tFoot));
+ const Vector3 surfPt=Add(footSegPt,Scale(normal,clearM));
+ const float across=std::abs(Dot(Subtract(probeMid,footSegPt),geom.axes.right));
+ const float tipSigned=Dot(Subtract(probe.tip,geom.boneMid),normal);
+ const float baseSigned=Dot(Subtract(probe.base,geom.boneMid),normal);
+ const float midSigned=Dot(Subtract(probeMid,geom.boneMid),normal);
+ const float maxAcross=wasEngaged?0.135f:0.105f;
+ const float maxAbove=clearM+(wasEngaged?0.11f:0.075f);
+ const float minBelow=clearM-0.14f;
+ if(across>maxAcross||midSigned>maxAbove||midSigned<minBelow)return res;
+
+ res.contactPoint=surfPt;
+ // Exact sphere-plane projection: keep rotated tip at exact distance shaftLen from base AND at signedDist == clearM.
+ const float targetSigned=(tipSigned<clearM)?clearM:std::min(tipSigned,clearM+0.012f);
+ const float d=targetSigned-baseSigned;
+ if(std::abs(d)>=shaftLen*0.98f){
+  // Base is too far perpendicular to the sole plane to lie tangent; simply aim gently toward the sole surface point.
+  Vector3 aimDir=Subtract(surfPt,probe.base);
+  if(!Normalize(aimDir)||Dot(aimDir,shaftDir)<0.25f)return res;
+  res.engaged=true;
+  res.penetrating=tipSigned<clearM;
+  res.worldAimDirection=aimDir;
+  return res;
+ }
+ // Project original shaft direction onto the sole plane, softly guiding toward foot centerline without piercing.
+ Vector3 tangent=Subtract(shaftDir,Scale(normal,Dot(shaftDir,normal)));
+ Vector3 toCenter=Subtract(surfPt,probe.base);
+ toCenter=Subtract(toCenter,Scale(normal,Dot(toCenter,normal)));
+ if(Normalize(toCenter)){
+  if(Normalize(tangent)){
+   tangent=Add(Scale(tangent,0.72f),Scale(toCenter,0.28f));
+  }else{
+   tangent=toCenter;
+  }
+ }
+ if(!Normalize(tangent))tangent=segDir;
+ const float horiz=std::sqrt(std::max(0.f,shaftLen*shaftLen-d*d));
+ Vector3 exactVec=Add(Scale(normal,d),Scale(tangent,horiz));
+ if(!Normalize(exactVec)||Dot(exactVec,shaftDir)<0.15f)return res;
+ res.engaged=true;
+ res.penetrating=tipSigned<clearM;
+ res.worldAimDirection=exactVec;
+ return res;
+}
+
+// Compute armpit pocket anchor & chest-aligned axes, auto-selecting left (-1) or right (+1) side closest to shaft.
+inline bool ArmpitAnchor(Vector3 leftUpperArm,Vector3 rightUpperArm,Vector3 spineUpper,Vector3 head,
+                         Vector3 bodyForward,bool hasProbeMid,Vector3 probeMid,int prevSide,
+                         Vector3& anchor,AttachmentAxes* axes=nullptr,int* outSide=nullptr){
+ if(!Finite(leftUpperArm)||!Finite(rightUpperArm)||!Finite(spineUpper)||!Finite(head)||!Finite(bodyForward))return false;
+ auto up=Subtract(head,spineUpper);
+ if(!Normalize(up))return false;
+ auto across=Subtract(rightUpperArm,leftUpperArm);
+ across=Subtract(across,Scale(up,Dot(across,up)));
+ if(!Normalize(across)){
+  across=Cross(up,bodyForward);
+  if(!Normalize(across))return false;
+ }
+ auto forward=Cross(across,up);
+ if(!Normalize(forward))return false;
+ if(Dot(forward,bodyForward)<0.f){
+  forward=Scale(forward,-1.f);
+  across=Scale(across,-1.f);
+ }
+ auto right=Cross(up,forward);
+ if(!Normalize(right))return false;
+ // Axillary hollow lies ~78% from upper spine toward shoulder joint, 5 cm down and 2 cm forward into the arm-chest crease.
+ const auto pocket=[&](Vector3 shoulder){
+  auto p=PoseMath::Lerp(spineUpper,shoulder,0.78f);
+  p=Add(p,Scale(up,-0.050f));
+  p=Add(p,Scale(forward,0.020f));
+  return p;
+ };
+ const Vector3 pocketL=pocket(leftUpperArm);
+ const Vector3 pocketR=pocket(rightUpperArm);
+ bool pickRight=true;
+ if(hasProbeMid&&Finite(probeMid)){
+  const float dL=Length(Subtract(probeMid,pocketL));
+  const float dR=Length(Subtract(probeMid,pocketR));
+  const float bias=(prevSide==-1)?0.030f:(prevSide==1?-0.030f:0.f);
+  pickRight=(dR+bias)<dL;
+ }else if(prevSide==-1){
+  pickRight=false;
+ }
+ anchor=pickRight?pocketR:pocketL;
+ if(axes)*axes={right,up,forward};
+ if(outSide)*outSide=pickRight?1:-1;
+ return Finite(anchor);
+}
+
+inline PoseMath::Quaternion AimRotation(Vector3 original,Vector3 aim,float maxAngleRad=1.04719755f){
  if(!Normalize(original)||!Normalize(aim))return {};
  auto axis=Cross(original,aim);
  const float sine=Length(axis),cosine=std::clamp(Dot(original,aim),-1.f,1.f);
  if(sine<.0001f)return {};
  axis=Scale(axis,1/sine);
- const float half=std::min(std::atan2(sine,cosine),1.04719755f)*.5f;
+ const float half=std::min(std::atan2(sine,cosine),maxAngleRad)*.5f;
  return {axis.x*std::sin(half),axis.y*std::sin(half),axis.z*std::sin(half),std::cos(half)};
 }
 

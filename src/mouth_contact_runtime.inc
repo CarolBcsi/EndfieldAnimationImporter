@@ -47,6 +47,32 @@ struct MouthRuntime {
  void* chestRight=nullptr;
  void* chestParent=nullptr;
  void* chestHead=nullptr;
+ void* footL=nullptr;
+ void* toeL=nullptr;
+ void* calfL=nullptr;
+ void* footR=nullptr;
+ void* toeR=nullptr;
+ void* calfR=nullptr;
+ void* armpitUpperL=nullptr;
+ void* armpitUpperR=nullptr;
+ void* armpitSpine=nullptr;
+ void* armpitHead=nullptr;
+ int footMode=0;
+ float footClearanceCm=4.2f;
+ std::array<float,3> footRotDeg{0.f,0.f,0.f};
+ MouthContact::AttachmentOffset footDoubleOffsetCm{0.f,0.f,0.f};
+ bool footPreviewPinned=false;
+ MouthContact::FootGeometry lastFootGeom{};
+ bool lastFootAlert=false;
+ int footActiveSide=0,armpitActiveSide=0;
+ bool footIsDouble=false;
+ float toeCurlPhase=0.f,toeCurlL=0.f,toeCurlR=0.f,footSpreadAngle=0.f;
+ struct ToeBoneWrite {
+  void* bone=nullptr;
+  PoseMath::Quaternion baseRotation{},writtenRotation{};
+  bool rotated=false;
+ };
+ ToeBoneWrite toeWriteL{},toeWriteR{},footWriteL{},footWriteR{};
  bool paizuriHasPrev=false,paizuriHasBasePrev=false;
  float paizuriRubActivity=0.f,paizuriPrevBaseDist=0.f,paizuriPrevApproachSpeed=0.f,paizuriImpactPulse=0.f;
  PoseMath::Vector3 paizuriPrevShaft{};
@@ -85,8 +111,8 @@ struct AttachmentMarkerState{
  std::unique_ptr<Pins> pins;
  std::string identity;
  void* root=nullptr;
- std::array<void*,4> bones{};
-} attachmentMarker;
+ std::array<void*,6> bones{};
+} attachmentMarker, footPreviewMarker;
 
 void RequestAttachmentMarker(MouthContact::Attachment target){
  if(attachmentMarker.target!=target){
@@ -201,7 +227,7 @@ void UpdatePaizuriAudio(bool rubbing){
   interactionAudio.Stop(1);mouthContact.loopPlaying=false;
  }
 }
-void UpdateInteractionVoice(bool playing,bool burst){
+void UpdateInteractionVoice(bool playing,bool burst,bool suppressEndBubble=false){
  if(!soundSettings.soundLink){
   interactionAudio.Stop(3);interactionAudio.Stop(4);interactionAudio.Stop(5);
   interactionAudio.burst=playing&&burst;
@@ -212,7 +238,9 @@ void UpdateInteractionVoice(bool playing,bool burst){
  const bool autoMoan=soundSettings.autoClimaxNoInsert&&mouthContact.target!=MouthContact::Attachment::Mouth;
  const bool eligible=playing&&voiceOn&&!burst&&
   (mouthContact.target==MouthContact::Attachment::Pelvis||
-   mouthContact.target==MouthContact::Attachment::Chest||autoMoan);
+   mouthContact.target==MouthContact::Attachment::Chest||
+   mouthContact.target==MouthContact::Attachment::Foot||
+   mouthContact.target==MouthContact::Attachment::Armpit||autoMoan);
  if(interactionAudio.moanGrace.Active(eligible,mouthContact.insertedDuringPlayback||autoMoan,now)){
   interactionAudio.Play(3,VoiceClip(L"moan.wav"),soundSettings.voiceVolume,true);
  }else{
@@ -221,7 +249,7 @@ void UpdateInteractionVoice(bool playing,bool burst){
  if(playing&&burst&&!interactionAudio.burst){
   if(voiceOn)interactionAudio.Play(4,VoiceClip(L"climax.wav"),soundSettings.voiceVolume,false);
  }
- if(playing&&!burst&&interactionAudio.burst&&soundSettings.climax){
+ if(playing&&!burst&&interactionAudio.burst&&soundSettings.climax&&!suppressEndBubble){
   interactionAudio.Play(5,L"climaxBubble.wav",soundSettings.climax,false);
  }
  if(!playing||!burst||!voiceOn)interactionAudio.Stop(4);
@@ -241,7 +269,12 @@ Presets::Json AttachmentState(){
  const auto settings=AttachmentSettings(workflow.draft);
  return {{"enabled",settings.target==Mouth},{"target",MouthContact::AttachmentKey(settings.target)},
          {"status",AttachmentStatus()},{"attachment_offsets_cm",AttachmentOffsetsJson(settings.offsets)},
-         {"pelvic_offset_cm",settings.offsets[1][2]},{"pelvic_audio_volume",settings.volume}};
+         {"pelvic_offset_cm",settings.offsets[1][2]},{"pelvic_audio_volume",settings.volume},
+         {"hand_touch_partner",settings.handTouchPartner},{"hand_touch_controlled",settings.handTouchControlled},
+         {"hand_palm_pos",settings.handPalmPosPct},{"hand_offset_cm",settings.handOffsetCm},
+         {"foot_mode",settings.footMode},{"foot_clearance_cm",settings.footClearanceCm},
+         {"foot_rot_deg",settings.footRotDeg},{"foot_double_offset_cm",settings.footDoubleOffsetCm},
+         {"foot_preview",mouthContact.footPreviewPinned}};
 }
 
 void RemoveMouthLayer(){
@@ -270,6 +303,17 @@ void RemoveMouthLayer(){
    void* set[]{&shape.index,&shape.base};Call(SetBlendWeight,shape.renderer,set);
   }
  }
+ auto restoreToe=[](MouthRuntime::ToeBoneWrite& tw){
+  if(!tw.rotated)return;
+  PoseMath::Quaternion current{};
+  if(Living(tw.bone)&&Rotation(tw.bone,current)&&PoseMath::SameRotation(current,tw.writtenRotation))
+   WriteRotation(tw.bone,tw.baseRotation);
+  tw.rotated=false;
+ };
+ restoreToe(mouthContact.toeWriteL);
+ restoreToe(mouthContact.toeWriteR);
+ restoreToe(mouthContact.footWriteL);
+ restoreToe(mouthContact.footWriteR);
  if(!mouthContact.wrote)return;
  PoseMath::Quaternion current{};
  if(Living(mouthContact.jaw)&&Rotation(mouthContact.jaw,current)&&
@@ -394,6 +438,13 @@ void ClearMouthBinding(){
  mouthContact.handAnchorBones={};
  mouthContact.targetPelvis=nullptr;
  mouthContact.chestLeft=mouthContact.chestRight=mouthContact.chestParent=mouthContact.chestHead=nullptr;
+ mouthContact.footL=mouthContact.toeL=mouthContact.calfL=nullptr;
+ mouthContact.footR=mouthContact.toeR=mouthContact.calfR=nullptr;
+ mouthContact.armpitUpperL=mouthContact.armpitUpperR=mouthContact.armpitSpine=mouthContact.armpitHead=nullptr;
+ mouthContact.footActiveSide=0;mouthContact.armpitActiveSide=0;mouthContact.footIsDouble=false;
+ mouthContact.lastFootGeom={};mouthContact.lastFootAlert=false;
+ mouthContact.toeCurlPhase=0.f;mouthContact.toeCurlL=0.f;mouthContact.toeCurlR=0.f;mouthContact.footSpreadAngle=0.f;
+ mouthContact.toeWriteL={};mouthContact.toeWriteR={};mouthContact.footWriteL={};mouthContact.footWriteR={};
  mouthContact.paizuriHasPrev=false;
  mouthContact.paizuriHasBasePrev=false;
  mouthContact.paizuriRubActivity=0.f;
@@ -707,6 +758,35 @@ bool BindMouth(){
     mouthContact.status="互動角色缺少胸部定位所需的骨架";
     return false;
    }
+  }else if(mouthContact.target==Foot){
+   const auto findLower=[&](std::string_view lowerName)->void*{
+    for(const auto& bone:bones)if(EfmiBridge::Lower(bone.info.name)==lowerName)return bone.bone;
+    return nullptr;
+   };
+   mouthContact.footL=findLower("bip001_l_foot");
+   mouthContact.toeL=findLower("bip001_l_toe0");
+   mouthContact.calfL=findLower("bip001_l_calf");
+   mouthContact.footR=findLower("bip001_r_foot");
+   mouthContact.toeR=findLower("bip001_r_toe0");
+   mouthContact.calfR=findLower("bip001_r_calf");
+   if(!(mouthContact.footL&&mouthContact.toeL)&&!(mouthContact.footR&&mouthContact.toeR)){
+    mouthContact.status="互動角色缺少足部定位所需的骨架";
+    return false;
+   }
+  }else if(mouthContact.target==Armpit){
+   const auto findLower=[&](std::string_view lowerName)->void*{
+    for(const auto& bone:bones)if(EfmiBridge::Lower(bone.info.name)==lowerName)return bone.bone;
+    return nullptr;
+   };
+   mouthContact.armpitUpperL=findLower("bip001_l_upperarm");
+   mouthContact.armpitUpperR=findLower("bip001_r_upperarm");
+   mouthContact.armpitSpine=findLower("bip001_spine2");
+   if(!mouthContact.armpitSpine)mouthContact.armpitSpine=findLower("bip001_spine1");
+   mouthContact.armpitHead=findLower("bip001_head");
+   if(!mouthContact.armpitUpperL||!mouthContact.armpitUpperR||!mouthContact.armpitSpine||!mouthContact.armpitHead){
+    mouthContact.status="互動角色缺少腋部定位所需的骨架";
+    return false;
+   }
   }else{
    const bool left=mouthContact.target==LeftHand;
    mouthContact.handAnchorBones={findUnique(left?"Bip001_L_Hand":"Bip001_R_Hand"),
@@ -844,9 +924,8 @@ bool ReadPalmAnchor(const std::array<void*,4>& bones,bool left,const MouthContac
  return Finite(anchor);
 }
 
-bool BindAttachmentMarker(const std::string& identity,ULONGLONG now){
+bool BindAttachmentMarkerTo(AttachmentMarkerState& marker,const std::string& identity,ULONGLONG now){
  using enum MouthContact::Attachment;
- auto& marker=attachmentMarker;
  const bool playingRole=pose.pins&&selectedIdentity==identity&&Living(pose.reverse.root);
  if(marker.identity==identity&&marker.pins&&Living(marker.root)&&
     (!playingRole||pose.reverse.root==marker.root))return true;
@@ -878,19 +957,29 @@ bool BindAttachmentMarker(const std::string& identity,ULONGLONG now){
  };
  auto& b=marker.bones;
  if(marker.target==Mouth)
-  b={find("bip001_head"),find("bip001_neck"),find("lipmupjoint"),find("lipmdnjoint")};
+  b={find("bip001_head"),find("bip001_neck"),find("lipmupjoint"),find("lipmdnjoint"),nullptr,nullptr};
  else if(marker.target==Pelvis)
-  b={find("bip001_l_thigh"),find("bip001_r_thigh"),find("bip001_spine")};
+  b={find("bip001_l_thigh"),find("bip001_r_thigh"),find("bip001_spine"),nullptr,nullptr,nullptr};
  else if(marker.target==Chest){
   void* cl=nullptr,*cr=nullptr,*cp=nullptr,*ch=nullptr;
-  if(FindChestAnchorBones(identity,hierarchy,*pins,cl,cr,cp,ch))b={cl,cr,cp,ch};
+  if(FindChestAnchorBones(identity,hierarchy,*pins,cl,cr,cp,ch))b={cl,cr,cp,ch,nullptr,nullptr};
+ }else if(marker.target==Foot){
+  b={find("bip001_l_foot"),find("bip001_l_toe0"),find("bip001_l_calf"),
+     find("bip001_r_foot"),find("bip001_r_toe0"),find("bip001_r_calf")};
+ }else if(marker.target==Armpit){
+  void* sp=find("bip001_spine2");
+  if(!sp)sp=find("bip001_spine1");
+  b={find("bip001_l_upperarm"),find("bip001_r_upperarm"),sp,find("bip001_head"),nullptr,nullptr};
  }else {
   const std::string side=marker.target==LeftHand?"bip001_l_":"bip001_r_";
-  b={find(side+"hand"),find(side+"finger2"),find(side+"finger1"),find(side+"finger4")};
+  b={find(side+"hand"),find(side+"finger2"),find(side+"finger1"),find(side+"finger4"),nullptr,nullptr};
  }
  marker.root=pins->Keep(root);
  marker.pins=std::move(pins);
  return Living(marker.root);
+}
+bool BindAttachmentMarker(const std::string& identity,ULONGLONG now){
+ return BindAttachmentMarkerTo(attachmentMarker,identity,now);
 }
 
 bool ReadAttachmentMarkerWorld(ULONGLONG now,PoseMath::Vector3& point){
@@ -902,6 +991,22 @@ bool ReadAttachmentMarkerWorld(ULONGLONG now,PoseMath::Vector3& point){
  const auto settings=AttachmentSettings(workflow.draft);
  const auto& offset=settings.offsets[static_cast<size_t>(target)-1];
  if(target==LeftHand||target==RightHand)return ReadPalmAnchor({b[0],b[1],b[2],b[3]},target==LeftHand,offset,point);
+ if(target==Foot){
+  Vector3 fl{},tl{},cl{},fr{},tr{},cr{};
+  PoseMath::Quaternion rl{},rr{};
+  const bool hasL=Living(b[0])&&Living(b[1])&&Value(Position,b[0],fl)&&Value(Position,b[1],tl);
+  const bool hasCL=hasL&&Living(b[2])&&Value(Position,b[2],cl);
+  const bool hasRL=hasL&&Value(WorldRotation,b[0],rl)&&PoseMath::Normalize(rl);
+  const bool hasR=Living(b[3])&&Living(b[4])&&Value(Position,b[3],fr)&&Value(Position,b[4],tr);
+  const bool hasCR=hasR&&Living(b[5])&&Value(Position,b[5],cr);
+  const bool hasRR=hasR&&Value(WorldRotation,b[3],rr)&&PoseMath::Normalize(rr);
+  FootGeometry geom{};
+  if(!BuildFootGeometry(hasL,fl,tl,hasCL,cl,hasR,fr,tr,hasCR,cr,false,{},mouthContact.footActiveSide,
+                        settings.footMode,offset,settings.footClearanceCm*0.01f,geom,settings.footRotDeg,
+                        hasRL,rl,hasRR,rr,settings.footDoubleOffsetCm))return false;
+  point=geom.anchor;
+  return Finite(point);
+ }
  Vector3 a{},c{},d{};
  PoseMath::Quaternion body{};
  if(!Value(WorldRotation,attachmentMarker.root,body)||!PoseMath::Normalize(body)||
@@ -914,6 +1019,10 @@ bool ReadAttachmentMarkerWorld(ULONGLONG now,PoseMath::Vector3& point){
   Vector3 headPos{};
   if(!Living(b[2])||!Living(b[3])||!Value(Position,b[2],d)||!Value(Position,b[3],headPos)||
      !ChestAnchor(a,c,d,headPos,forward,point,&axes))return false;
+ }else if(target==Armpit){
+  Vector3 headPos{};
+  if(!Living(b[2])||!Living(b[3])||!Value(Position,b[2],d)||!Value(Position,b[3],headPos)||
+     !ArmpitAnchor(a,c,d,headPos,forward,false,{},mouthContact.armpitActiveSide,point,&axes))return false;
  }else{
   auto up=Subtract(a,c);
   if(!Normalize(up))return false;
@@ -929,22 +1038,146 @@ bool ReadAttachmentMarkerWorld(ULONGLONG now,PoseMath::Vector3& point){
  return Finite(point);
 }
 
+MouthContact::FootPlanePreview ProjectFootPlanePreview(const MouthContact::FootGeometry& geom,float clearanceMeters,bool alert,void* camera){
+ using namespace MouthContact;
+ FootPlanePreview out{};
+ if(!geom.valid||!camera||!methods[WorldToViewportPoint].resolved.method_info)return out;
+ auto proj=[&](Vector3 world)->FootPlanePreview::Pt{
+  Vector3 scr{};void* args[]{&world};
+  if(Value(WorldToViewportPoint,camera,scr,args)&&Finite(scr)&&scr.z>0.01f&&
+     scr.x>=-0.35f&&scr.x<=1.35f&&scr.y>=-0.35f&&scr.y<=1.35f){
+   return {scr.x,scr.y,true};
+  }
+  return {};
+ };
+ const float clearM=std::clamp(std::isfinite(clearanceMeters)?clearanceMeters:0.042f,
+                               FootClearanceMinCm*0.01f,FootClearanceMaxCm*0.01f);
+ const Vector3 segVec=Subtract(geom.toe,geom.heel);
+ const float segLen=MouthContact::Length(segVec);
+ const Vector3 up=segLen>1e-4f?Scale(segVec,1.f/segLen):geom.axes.up;
+ const Vector3 right=geom.axes.right;
+ const Vector3 fwd=geom.axes.forward;
+ out.isDouble=geom.isDouble;
+ out.activeAlert=alert;
+ if(!geom.isDouble){
+  // Single-foot impenetrable sole clearance plane at (boneMid + fwd * clearM)
+  const Vector3 pHeel=Add(Add(geom.heel,Scale(fwd,clearM)),Scale(up,-0.012f));
+  const Vector3 pToe=Add(Add(geom.toe,Scale(fwd,clearM)),Scale(up,0.012f));
+  constexpr float halfW=0.065f;
+  const Vector3 c0=Add(pHeel,Scale(right,-halfW));
+  const Vector3 c1=Add(pHeel,Scale(right, halfW));
+  const Vector3 c2=Add(pToe, Scale(right, halfW));
+  const Vector3 c3=Add(pToe, Scale(right,-halfW));
+  out.quads[0]={proj(c0),proj(c1),proj(c2),proj(c3)};
+  if(out.quads[0][0].ok&&out.quads[0][1].ok&&out.quads[0][2].ok&&out.quads[0][3].ok){
+   out.quadCount=1;
+   out.valid=true;
+  }
+  int g=0;
+  for(float t:{0.25f,0.50f,0.75f}){
+   out.grids[g++]={proj(PoseMath::Lerp(c0,c3,t)),proj(PoseMath::Lerp(c1,c2,t))};
+  }
+  out.grids[g++]={proj(PoseMath::Lerp(c0,c1,0.5f)),proj(PoseMath::Lerp(c3,c2,0.5f))};
+  out.gridCount=g;
+  out.center=proj(geom.anchor);
+  out.boneCenter=proj(geom.boneMid);
+  out.arrowTip=proj(Add(geom.anchor,Scale(fwd,0.065f)));
+  out.axisStart=proj(pHeel);
+  out.axisEnd=proj(pToe);
+  if(out.center.ok)out.valid=true;
+ }else{
+  // Double-foot channel: two parallel sole clearance walls at +/- (max(0, clearM) * 0.725f) + central heel->toe axis.
+  const float halfGap=std::max(0.015f,std::max(0.f,clearM)*0.725f);
+  const Vector3 pHeel=Add(geom.heel,Scale(up,-0.025f));
+  const Vector3 pToe=Add(geom.toe,Scale(up,0.035f));
+  constexpr float halfD=0.048f;
+  int qIdx=0,g=0;
+  for(float s:{-1.f,1.f}){
+   const Vector3 off=Scale(right,s*halfGap);
+   const Vector3 w0=Add(Add(pHeel,off),Scale(fwd,-halfD));
+   const Vector3 w1=Add(Add(pHeel,off),Scale(fwd, halfD));
+   const Vector3 w2=Add(Add(pToe, off),Scale(fwd, halfD));
+   const Vector3 w3=Add(Add(pToe, off),Scale(fwd,-halfD));
+   out.quads[qIdx]={proj(w0),proj(w1),proj(w2),proj(w3)};
+   if(out.quads[qIdx][0].ok&&out.quads[qIdx][1].ok&&out.quads[qIdx][2].ok&&out.quads[qIdx][3].ok){
+    ++qIdx;
+    out.valid=true;
+   }
+   out.grids[g++]={proj(PoseMath::Lerp(w0,w3,0.5f)),proj(PoseMath::Lerp(w1,w2,0.5f))};
+   out.grids[g++]={proj(PoseMath::Lerp(w0,w1,0.5f)),proj(PoseMath::Lerp(w3,w2,0.5f))};
+  }
+  out.quadCount=qIdx;
+  // Width crossbar between left and right wall centers
+  out.grids[g++]={proj(Add(geom.anchor,Scale(right,-halfGap))),proj(Add(geom.anchor,Scale(right,halfGap)))};
+  out.gridCount=g;
+  out.center=proj(geom.anchor);
+  out.axisStart=proj(geom.heel);
+  out.axisEnd=proj(geom.toe);
+  if(out.axisStart.ok&&out.axisEnd.ok)out.valid=true;
+ }
+ return out;
+}
+
 void PumpAttachmentMarker(){
  auto& marker=attachmentMarker;
  const auto now=GetTickCount64();
- if(!MouthContact::AttachmentMarkerVisible(now,marker.expires)){
+ const bool markerVisible=MouthContact::AttachmentMarkerVisible(now,marker.expires);
+ if(!markerVisible){
   if(marker.target!=MouthContact::Attachment::Off)marker=AttachmentMarkerState{};
-  return;
  }
  marker.screen.reset();
- if(!methods[WorldToViewportPoint].resolved.method_info)return;
- PoseMath::Vector3 point{},screen{};
- if(marker.world)point=*marker.world;
- else if(!ReadAttachmentMarkerWorld(now,point))return;
- auto camera=Call(CameraMain);
- void* args[]{&point};
- if(camera&&Value(WorldToViewportPoint,camera,screen,args)&&PoseMath::Finite(screen)&&
-    screen.z>0&&screen.x>=0&&screen.x<=1&&screen.y>=0&&screen.y<=1)marker.screen=screen;
+ void* camera=methods[WorldToViewportPoint].resolved.method_info?Call(CameraMain):nullptr;
+ if(markerVisible&&camera){
+  PoseMath::Vector3 point{},screen{};
+  bool hasPoint=false;
+  if(marker.world){point=*marker.world;hasPoint=true;}
+  else hasPoint=ReadAttachmentMarkerWorld(now,point);
+  if(hasPoint){
+   void* args[]{&point};
+   if(Value(WorldToViewportPoint,camera,screen,args)&&PoseMath::Finite(screen)&&
+      screen.z>0&&screen.x>=0&&screen.x<=1&&screen.y>=0&&screen.y<=1)marker.screen=screen;
+  }
+ }
+ // 3D Foot Anti-Clipping Plane Preview: active whenever pinned OR during the 5s window after tuning Foot settings.
+ const bool showFootPreview=mouthContact.footPreviewPinned||
+  (markerVisible&&marker.target==MouthContact::Attachment::Foot);
+ if(!showFootPreview||!camera){
+  InteractionPanel::ClearFootPlanePreview();
+  return;
+ }
+ const auto settings=AttachmentSettings(workflow.draft);
+ MouthContact::FootGeometry previewGeom{};
+ bool previewAlert=false;
+ float previewClearM=settings.footClearanceCm*0.01f;
+ if(pose.pins&&mouthContact.target==MouthContact::Attachment::Foot&&mouthContact.lastFootGeom.valid&&EditsPlayingAttachment()){
+  previewGeom=mouthContact.lastFootGeom;
+  previewAlert=mouthContact.lastFootAlert;
+  previewClearM=mouthContact.footClearanceCm*0.01f;
+ }else{
+  footPreviewMarker.target=MouthContact::Attachment::Foot;
+  if(BindAttachmentMarkerTo(footPreviewMarker,workflow.draft.target,now)){
+   const auto& b=footPreviewMarker.bones;
+   PoseMath::Vector3 fl{},tl{},cl{},fr{},tr{},cr{};
+   PoseMath::Quaternion rl{},rr{};
+   const bool hasL=Living(b[0])&&Living(b[1])&&Value(Position,b[0],fl)&&Value(Position,b[1],tl);
+   const bool hasCL=hasL&&Living(b[2])&&Value(Position,b[2],cl);
+   const bool hasRL=hasL&&Value(WorldRotation,b[0],rl)&&PoseMath::Normalize(rl);
+   const bool hasR=Living(b[3])&&Living(b[4])&&Value(Position,b[3],fr)&&Value(Position,b[4],tr);
+   const bool hasCR=hasR&&Living(b[5])&&Value(Position,b[5],cr);
+   const bool hasRR=hasR&&Value(WorldRotation,b[3],rr)&&PoseMath::Normalize(rr);
+   const auto& footOff=settings.offsets[static_cast<size_t>(MouthContact::Attachment::Foot)-1];
+   MouthContact::BuildFootGeometry(hasL,fl,tl,hasCL,cl,hasR,fr,tr,hasCR,cr,false,{},
+                                   mouthContact.footActiveSide,settings.footMode,footOff,previewClearM,previewGeom,settings.footRotDeg,
+                                   hasRL,rl,hasRR,rr,settings.footDoubleOffsetCm);
+  }
+ }
+ if(previewGeom.valid){
+  const auto preview=ProjectFootPlanePreview(previewGeom,previewClearM,previewAlert,camera);
+  if(preview.valid)InteractionPanel::UpdateFootPlanePreview(preview);
+  else InteractionPanel::ClearFootPlanePreview();
+ }else{
+  InteractionPanel::ClearFootPlanePreview();
+ }
 }
 
 void ApplyLowerFaceHinge(PoseMath::Vector3 pivot,PoseMath::Quaternion worldDelta){
@@ -1025,10 +1258,10 @@ void PumpMouth(float dt){
  auto x=Subtract(bufferWorld({1,0,0}),origin);
  auto y=Subtract(bufferWorld({0,1,0}),origin);
  auto z=Subtract(bufferWorld({0,0,1}),origin);
- const auto aim=[&](Vector3 worldDirection){
+ const auto aim=[&](Vector3 worldDirection,float maxAngleRad=1.04719755f){
   Vector3 localDirection{};
   if(!ToLocalDelta(x,y,z,worldDirection,localDirection))return PoseMath::Quaternion{};
-  return AimRotation(Subtract(tip,pivot),localDirection);
+  return AimRotation(Subtract(tip,pivot),localDirection,maxAngleRad);
  };
  const float step=std::isfinite(dt)&&dt>0?1-std::exp(-24.f*std::min(dt,.05f)):0;
  const auto publish=[&]{
@@ -1043,7 +1276,7 @@ void PumpMouth(float dt){
   return published;
  };
  const auto& offset=mouthContact.attachmentOffsets[static_cast<size_t>(mouthContact.target)-1];
- if(mouthContact.target!=Chest&&mouthContact.target!=Mouth&&paizuriTouch.targetRoot==pose.reverse.root){
+ if(mouthContact.target!=Chest&&mouthContact.target!=Mouth&&mouthContact.target!=Armpit&&paizuriTouch.targetRoot==pose.reverse.root){
   paizuriTouch.active=false;
  }
  auto readChestAnchor=[&](Vector3& outAnchor)->bool{
@@ -1060,27 +1293,27 @@ void PumpMouth(float dt){
   outAnchor=OffsetAnchor(baseAnchor,chestAxes,mouthContact.attachmentOffsets[static_cast<size_t>(Chest)-1]);
   return Finite(outAnchor);
  };
- auto updateChestPhysics=[&](const Probe& shaftProbe,const Vector3& chestAnchor,bool chestValid,bool followGate,bool primaryChest)->ChestContactSample{
+ auto updateChannelPhysics=[&](const Probe& shaftProbe,const Vector3& chanAnchor,bool chanValid,bool followGate,bool primaryMode,int breastSideMask,bool driveBreast)->ChestContactSample{
   ChestContactSample sample{};
-  if(chestValid){
-   sample=MeasureChestContact(shaftProbe,chestAnchor,followGate);
+  if(chanValid){
+   sample=MeasureChestContact(shaftProbe,chanAnchor,followGate);
    // Track a fixed material point on the penis shaft (not closestPoint!) so passive axial thrusting
    // by the controlled actor produces full relative velocity even when the partner stays stationary.
    const Vector3 shaftRef=PoseMath::Lerp(shaftProbe.base,shaftProbe.tip,0.55f);
    Vector3 relVel{};
    if(mouthContact.paizuriHasPrev&&std::isfinite(dt)&&dt>1e-4f&&dt<=0.15f){
     const auto dShaft=Subtract(shaftRef,mouthContact.paizuriPrevShaft);
-    const auto dAnchor=Subtract(chestAnchor,mouthContact.paizuriPrevAnchor);
+    const auto dAnchor=Subtract(chanAnchor,mouthContact.paizuriPrevAnchor);
     if(MouthContact::Length(dShaft)<0.35f&&MouthContact::Length(dAnchor)<0.35f){
      relVel=Scale(Subtract(dShaft,dAnchor),1.f/dt);
     }
    }
    mouthContact.paizuriPrevShaft=shaftRef;
-   mouthContact.paizuriPrevAnchor=chestAnchor;
+   mouthContact.paizuriPrevAnchor=chanAnchor;
    mouthContact.paizuriHasPrev=true;
 
-   // Detect pubic/pelvis base bottom-out deceleration against the lower chest for fleshy bounce impulse.
-   const float baseDist=MouthContact::Length(Subtract(shaftProbe.base,chestAnchor));
+   // Detect pubic/pelvis base bottom-out deceleration against the channel for fleshy bounce impulse.
+   const float baseDist=MouthContact::Length(Subtract(shaftProbe.base,chanAnchor));
    if(mouthContact.paizuriHasBasePrev&&std::isfinite(dt)&&dt>1e-4f&&dt<=0.15f){
     const float approachSpeed=std::clamp((mouthContact.paizuriPrevBaseDist-baseDist)/dt,-3.f,3.f);
     if(audioPlaying&&sample.engagement>0.20f&&baseDist<0.165f&&
@@ -1101,21 +1334,24 @@ void PumpMouth(float dt){
    const float rubSpeed=audioPlaying?MouthContact::Length(relVel):0.f;
    const float blend=std::isfinite(dt)&&dt>0.f?1.f-std::exp(-std::min(dt,0.05f)*10.f):1.f;
    mouthContact.paizuriRubActivity+=(rubSpeed-mouthContact.paizuriRubActivity)*blend;
-   paizuriTouch.active=sample.engagement>0.02f;
-   paizuriTouch.targetRoot=pose.reverse.root;
-   paizuriTouch.engagement=sample.engagement;
-   paizuriTouch.relativeVel=audioPlaying?relVel:Vector3{};
-   paizuriTouch.impactImpulse=audioPlaying?mouthContact.paizuriImpactPulse:0.f;
+   if(driveBreast){
+    paizuriTouch.active=sample.engagement>0.02f;
+    paizuriTouch.targetRoot=pose.reverse.root;
+    paizuriTouch.sideMask=breastSideMask;
+    paizuriTouch.engagement=sample.engagement;
+    paizuriTouch.relativeVel=audioPlaying?relVel:Vector3{};
+    paizuriTouch.impactImpulse=audioPlaying?mouthContact.paizuriImpactPulse:0.f;
+   }
   }else{
    mouthContact.paizuriHasPrev=false;
    mouthContact.paizuriHasBasePrev=false;
    mouthContact.paizuriRubActivity=0.f;
    mouthContact.paizuriImpactPulse=0.f;
-   if(paizuriTouch.targetRoot==pose.reverse.root)paizuriTouch.active=false;
+   if(driveBreast&&paizuriTouch.targetRoot==pose.reverse.root)paizuriTouch.active=false;
   }
-  if(primaryChest){
-   mouthContact.insertedDuringPlayback=audioPlaying&&chestValid&&rendererReady&&sample.active;
-   UpdatePaizuriAudio(audioPlaying&&chestValid&&rendererReady&&sample.active&&mouthContact.paizuriRubActivity>0.035f);
+  if(primaryMode){
+   mouthContact.insertedDuringPlayback=audioPlaying&&chanValid&&rendererReady&&sample.active;
+   UpdatePaizuriAudio(audioPlaying&&chanValid&&rendererReady&&sample.active&&mouthContact.paizuriRubActivity>0.035f);
   }
   return sample;
  };
@@ -1124,7 +1360,17 @@ void PumpMouth(float dt){
   bool valid=false;
   const bool pelvic=mouthContact.target==Pelvis;
   const bool chest=mouthContact.target==Chest;
-  if(!chest)UpdateMouthAudio(false);
+  const bool foot=mouthContact.target==Foot;
+  const bool armpit=mouthContact.target==Armpit;
+  const bool channelMode=chest||foot||armpit;
+  const bool axisMode=pelvic||channelMode;
+  AttachmentAxes footAxesL{},footAxesR{};
+  bool hasFootL=false,hasFootR=false;
+  FootGeometry footGeom{};
+  FootAimResult footAim{};
+  Vector3 footPosLWorld{},footPosRWorld{};
+  if(!channelMode)UpdateMouthAudio(false);
+  const Vector3 probeMid=PoseMath::Lerp(probe.base,probe.tip,0.55f);
   if(pelvic){
    ReferenceMatrix transform{};
    valid=Living(mouthContact.targetPelvis)&&Value(LocalToWorld,mouthContact.targetPelvis,transform);
@@ -1134,17 +1380,64 @@ void PumpMouth(float dt){
    }
   }else if(chest){
    valid=readChestAnchor(anchor);
+  }else if(foot){
+   Vector3 fl{},tl{},cl{},fr{},tr{},cr{};
+   PoseMath::Quaternion rl{},rr{};
+   hasFootL=Living(mouthContact.footL)&&Living(mouthContact.toeL)&&Value(Position,mouthContact.footL,fl)&&Value(Position,mouthContact.toeL,tl);
+   const bool hasCL=hasFootL&&Living(mouthContact.calfL)&&Value(Position,mouthContact.calfL,cl);
+   const bool hasRL=hasFootL&&Value(WorldRotation,mouthContact.footL,rl)&&PoseMath::Normalize(rl);
+   hasFootR=Living(mouthContact.footR)&&Living(mouthContact.toeR)&&Value(Position,mouthContact.footR,fr)&&Value(Position,mouthContact.toeR,tr);
+   const bool hasCR=hasFootR&&Living(mouthContact.calfR)&&Value(Position,mouthContact.calfR,cr);
+   const bool hasRR=hasFootR&&Value(WorldRotation,mouthContact.footR,rr)&&PoseMath::Normalize(rr);
+   footPosLWorld=fl;footPosRWorld=fr;
+   const float footClearM=mouthContact.footClearanceCm*0.01f;
+   if(BuildFootGeometry(hasFootL,fl,tl,hasCL,cl,hasFootR,fr,tr,hasCR,cr,true,probeMid,
+                        mouthContact.following?mouthContact.footActiveSide:0,
+                        mouthContact.footMode,offset,footClearM,footGeom,mouthContact.footRotDeg,
+                        hasRL,rl,hasRR,rr,mouthContact.footDoubleOffsetCm)){
+    mouthContact.footIsDouble=footGeom.isDouble;
+    mouthContact.footActiveSide=footGeom.activeSide;
+    footAxesL=footGeom.axesL;footAxesR=footGeom.axesR;
+    footAim=SolveFootContact(probe,footGeom,mouthContact.following,footClearM);
+    mouthContact.lastFootGeom=footGeom;
+    mouthContact.lastFootAlert=footAim.penetrating||footAim.ankleSpreadRad>0.005f;
+    anchor=footAim.engaged?footAim.contactPoint:footGeom.anchor;
+    valid=Finite(anchor);
+   }
+  }else if(armpit){
+   Vector3 ul{},ur{},sp{},hd{},baseAnchor{};
+   PoseMath::Quaternion bodyRot{};
+   AttachmentAxes armpitAxes{};
+   if(Living(mouthContact.armpitUpperL)&&Living(mouthContact.armpitUpperR)&&
+      Living(mouthContact.armpitSpine)&&Living(mouthContact.armpitHead)&&
+      Value(Position,mouthContact.armpitUpperL,ul)&&Value(Position,mouthContact.armpitUpperR,ur)&&
+      Value(Position,mouthContact.armpitSpine,sp)&&Value(Position,mouthContact.armpitHead,hd)&&
+      Value(WorldRotation,pose.reverse.root,bodyRot)&&PoseMath::Normalize(bodyRot)&&
+      ArmpitAnchor(ul,ur,sp,hd,PoseMath::Rotate(bodyRot,{0,0,1}),true,probeMid,
+                   mouthContact.following?mouthContact.armpitActiveSide:0,
+                   baseAnchor,&armpitAxes,&mouthContact.armpitActiveSide)){
+    anchor=OffsetAnchor(baseAnchor,armpitAxes,offset);
+    valid=Finite(anchor);
+   }
   }else valid=ReadPalmAnchor(mouthContact.handAnchorBones,mouthContact.target==LeftHand,offset,anchor);
   valid=valid&&Finite(anchor);
   if(valid)MarkAttachmentWorld(mouthContact.target,anchor);
   const auto direction=Subtract(anchor,probe.base);
   Vector3 relative{};
-  if(valid&&(pelvic||chest))valid=ToLocalDelta(x,y,z,direction,relative);
-  const auto approach=valid&&(pelvic||chest)?FollowPelvis({pivot,tip},Add(pivot,relative)):PelvicApproach{};
-  const auto gate=valid&&!pelvic&&!chest?FollowPoint(probe,anchor,mouthContact.following):approach.gate;
+  const bool pelvisAimMode=pelvic||chest||armpit;
+  if(valid&&pelvisAimMode)valid=ToLocalDelta(x,y,z,direction,relative);
+  const auto approach=valid&&pelvisAimMode?FollowPelvis({pivot,tip},Add(pivot,relative)):PelvicApproach{};
+  const auto gate=foot?(valid&&footAim.engaged?FollowGate::Accepted:FollowGate::Distance)
+                      :(valid&&!pelvisAimMode?FollowPoint(probe,anchor,mouthContact.following):approach.gate);
   mouthContact.following=rendererReady&&gate==FollowGate::Accepted;
   if(pelvic&&mouthContact.following)mouthContact.followRotation=approach.rotation;
-  else if(chest){
+  else if(foot){
+   // Single-foot mode bends shaft tangent onto the sole clearance plane (zero foot penetration);
+   // double-foot mode aims shaft directly through the midpoint between both arches.
+   const float maxAimRad=footGeom.isDouble?1.36f:1.04719755f;
+   const auto targetRot=mouthContact.following?aim(footAim.worldAimDirection,maxAimRad):PoseMath::Quaternion{};
+   mouthContact.followRotation=PoseMath::Nlerp(mouthContact.followRotation,targetRot,step);
+  }else if(chest||armpit){
    const auto targetRot=mouthContact.following?approach.rotation:PoseMath::Quaternion{};
    mouthContact.followRotation=PoseMath::Nlerp(mouthContact.followRotation,targetRot,step);
   }else{
@@ -1168,9 +1461,70 @@ void PumpMouth(float dt){
    mouthContact.liquidPelvisOutDir=outDir;
    mouthContact.liquidPelvisPos=Add(shaftCenterAtOrifice,Scale(outDir,0.008f));
   }
-  ChestContactSample chestSample{};
+  ChestContactSample channelSample{};
   if(chest){
-   chestSample=updateChestPhysics({probe.base,published?aimedTip:probe.tip},anchor,valid,mouthContact.following,true);
+   channelSample=updateChannelPhysics({probe.base,published?aimedTip:probe.tip},anchor,valid,mouthContact.following,true,3,true);
+  }else if(armpit){
+   const int sideMask=(mouthContact.armpitActiveSide>=0)?1:2;
+   channelSample=updateChannelPhysics({probe.base,published?aimedTip:probe.tip},anchor,valid,mouthContact.following,true,sideMask,true);
+  }else if(foot){
+   channelSample=updateChannelPhysics({probe.base,published?aimedTip:probe.tip},anchor,valid,mouthContact.following,true,0,false);
+   // Organic rhythmic + climax-linked toe curl when foot contact is active (restored cleanly in RemoveMouthLayer).
+   const float effDt=std::isfinite(dt)&&dt>0.f?std::min(dt,0.05f):0.f;
+   if(audioPlaying&&channelSample.active)mouthContact.toeCurlPhase+=effDt*(3.2f+std::min(mouthContact.paizuriRubActivity,2.f)*4.0f);
+   const float climaxBoost=interactionAudio.burst?1.0f:std::clamp(mouthContact.paizuriImpactPulse*0.65f,0.f,0.65f);
+   const float baseCurl=(valid&&channelSample.active)
+    ?std::clamp(channelSample.engagement*(0.10f+std::min(mouthContact.paizuriRubActivity,1.5f)*0.08f+climaxBoost*0.14f),0.f,0.31f)
+    :0.f;
+   const bool curlLeft=baseCurl>0.002f&&hasFootL&&(mouthContact.footIsDouble||mouthContact.footActiveSide==-1);
+   const bool curlRight=baseCurl>0.002f&&hasFootR&&(mouthContact.footIsDouble||mouthContact.footActiveSide==1);
+   const float waveL=1.f+0.22f*std::sin(mouthContact.toeCurlPhase);
+   const float waveR=1.f+0.22f*std::sin(mouthContact.toeCurlPhase+0.65f);
+   const float targetL=curlLeft?std::clamp(baseCurl*waveL,0.f,0.32f):0.f;
+   const float targetR=curlRight?std::clamp(baseCurl*waveR,0.f,0.32f):0.f;
+   const float curlAlpha=effDt>0.f?1.f-std::exp(-10.f*effDt):1.f;
+   mouthContact.toeCurlL+=(targetL-mouthContact.toeCurlL)*curlAlpha;
+   mouthContact.toeCurlR+=(targetR-mouthContact.toeCurlR)*curlAlpha;
+   auto applyToeCurl=[](void* toeBone,const AttachmentAxes& fAxes,float angle,MouthRuntime::ToeBoneWrite& tw){
+    tw.bone=toeBone;tw.rotated=false;
+    if(!Living(toeBone)||angle<=0.002f)return;
+    Vector3 worldAxis=Cross(fAxes.up,fAxes.forward);
+    if(!Normalize(worldAxis))return;
+    PoseMath::Quaternion toeWorld{},toeLocal{};
+    if(!Value(WorldRotation,toeBone,toeWorld)||!PoseMath::Normalize(toeWorld)||!Rotation(toeBone,toeLocal))return;
+    Vector3 localAxis=PoseMath::Rotate(PoseMath::Inverse(toeWorld),worldAxis);
+    if(!Normalize(localAxis))return;
+    const float half=angle*0.5f;
+    const PoseMath::Quaternion delta{localAxis.x*std::sin(half),localAxis.y*std::sin(half),localAxis.z*std::sin(half),std::cos(half)};
+    tw.baseRotation=toeLocal;
+    tw.writtenRotation=PoseMath::Multiply(toeLocal,delta);
+    tw.rotated=WriteRotation(toeBone,tw.writtenRotation);
+   };
+   if(hasFootL)applyToeCurl(mouthContact.toeL,footAxesL,mouthContact.toeCurlL,mouthContact.toeWriteL);
+   if(hasFootR)applyToeCurl(mouthContact.toeR,footAxesR,mouthContact.toeCurlR,mouthContact.toeWriteR);
+   // Gentle outward ankle cradle spread in double-foot mode when soles are narrower than clearance.
+   const float targetSpread=(valid&&footGeom.isDouble&&footAim.engaged&&channelSample.active)?footAim.ankleSpreadRad:0.f;
+   mouthContact.footSpreadAngle+=(targetSpread-mouthContact.footSpreadAngle)*curlAlpha;
+   auto applyFootSpread=[&](void* footBone,const Vector3& fPos,const AttachmentAxes& fAxes,float angle,MouthRuntime::ToeBoneWrite& fw){
+    fw.bone=footBone;fw.rotated=false;
+    if(!Living(footBone)||angle<=0.004f)return;
+    Vector3 toCenter=Subtract(footGeom.anchor,fPos);
+    if(!Normalize(toCenter))return;
+    const float rollSign=Dot(Cross(fAxes.forward,toCenter),fAxes.up)>=0.f?-1.f:1.f;
+    Vector3 worldAxis=fAxes.up;
+    if(!Normalize(worldAxis))return;
+    PoseMath::Quaternion footWorld{},footLocal{};
+    if(!Value(WorldRotation,footBone,footWorld)||!PoseMath::Normalize(footWorld)||!Rotation(footBone,footLocal))return;
+    Vector3 localAxis=PoseMath::Rotate(PoseMath::Inverse(footWorld),worldAxis);
+    if(!Normalize(localAxis))return;
+    const float half=angle*rollSign*0.5f;
+    const PoseMath::Quaternion delta{localAxis.x*std::sin(half),localAxis.y*std::sin(half),localAxis.z*std::sin(half),std::cos(half)};
+    fw.baseRotation=footLocal;
+    fw.writtenRotation=PoseMath::Multiply(footLocal,delta);
+    fw.rotated=WriteRotation(footBone,fw.writtenRotation);
+   };
+   if(hasFootL)applyFootSpread(mouthContact.footL,footPosLWorld,footAxesL,mouthContact.footSpreadAngle,mouthContact.footWriteL);
+   if(hasFootR)applyFootSpread(mouthContact.footR,footPosRWorld,footAxesR,mouthContact.footSpreadAngle,mouthContact.footWriteR);
   }
   if(pelvic&&valid&&rendererReady&&audioPlaying)
    mouthContact.insertedDuringPlayback=audioPlaying&&CrossesPelvicAnchor({probe.base,published?aimedTip:probe.tip},anchor);
@@ -1191,10 +1545,12 @@ void PumpMouth(float dt){
   else if(published&&mouthContact.renderCount&&now-mouthContact.submittedAt>500&&
           mouthContact.renderCount()==mouthContact.renderCountAtSubmit)
    mouthContact.status="已送出追蹤資料，等待 EFMI 繪製 DIH";
-  else if((pelvic||chest)&&mouthContact.following&&attachmentUsesRyu&&approach.reach>approach.length+.01f)
+  else if(pelvisAimMode&&mouthContact.following&&attachmentUsesRyu&&approach.reach>approach.length+.01f)
    mouthContact.status="定位點超出模型長度，請微調站位或吸附點";
-  else if(chest&&chestSample.active)mouthContact.status="DIH 軸線已對準乳溝（乳交互動中）";
-  else if(mouthContact.following)mouthContact.status=pelvic?"DIH 軸線已對準骨盆定位點":chest?"DIH 軸線已對準乳溝定位點":"DIH 末端追蹤接觸點";
+  else if(chest&&channelSample.active)mouthContact.status="DIH 軸線已對準乳溝（乳交互動中）";
+  else if(foot&&channelSample.active)mouthContact.status=mouthContact.footIsDouble?"DIH 軸線已對準足部（雙足互動中）":"DIH 軸線已對準足部（單足互動中）";
+  else if(armpit&&channelSample.active)mouthContact.status="DIH 軸線已對準腋窩（腋交互動中）";
+  else if(mouthContact.following)mouthContact.status=pelvic?"DIH 軸線已對準骨盆定位點":chest?"DIH 軸線已對準乳溝定位點":foot?"DIH 軸線已對準足部定位點":armpit?"DIH 軸線已對準腋窩定位點":"DIH 末端追蹤接觸點";
   else mouthContact.status="等待 DIH 靠近吸附點";
   if(now-mouthContact.lastTrace>1500){
    mouthContact.lastTrace=now;
@@ -1251,7 +1607,7 @@ void PumpMouth(float dt){
  {
   Vector3 coexistChestAnchor{};
   const bool coexistChestValid=readChestAnchor(coexistChestAnchor);
-  updateChestPhysics(probe,coexistChestAnchor,coexistChestValid,false,false);
+  updateChannelPhysics(probe,coexistChestAnchor,coexistChestValid,false,false,3,true);
  }
  float target=0,thickness=0;
  bool touching=false,retainedOverlap=false,inserted=false;

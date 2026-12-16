@@ -563,7 +563,8 @@ inline BlendWeights StepExpression(
  bool mouthAttachmentActive,
  bool interactionActive,
  float dt,
- const StudioState* studio = nullptr, float accumulationScale = 1.f) {
+ const StudioState* studio = nullptr, float accumulationScale = 1.f,
+ bool cueOnlyMode = false, bool forceClimaxNow = false) {
  settings.Clamp();
  const float clampedDt = (std::isfinite(dt) && dt > 0.f) ? std::min(dt, 0.05f) : 0.f;
  current.clock = std::fmod(current.clock + clampedDt, 3600.f);
@@ -651,18 +652,27 @@ inline BlendWeights StepExpression(
   tMicroMouth = spec.microMouth;
   tSculptedMouth = spec.mouth;
  } else if (settings.autoLink) {
-  if (current.burstLeft > 0.f) {
+  if (forceClimaxNow) {
+   current.pleasure = 1.f;
+   current.burstLeft = 8.0f;
+   current.idle = 0.f;
+  } else if (current.burstLeft > 0.f) {
    current.burstLeft = std::max(0.f, current.burstLeft - clampedDt);
    current.pleasure = 1.f;
    current.idle = 0.f;
    if (current.burstLeft <= 0.f) current.pleasure = 0.f;
   } else if (interactionActive) {
    current.idle = 0.f;
-   // Accumulate 0 -> 100% over ~12.5s of active interaction/contact.
-   current.pleasure = std::min(1.f, current.pleasure + clampedDt * 0.08f * accumulationScale);
-   if (current.pleasure >= 1.f) {
-    current.pleasure = 1.f;
-    current.burstLeft = 8.0f;
+   if (cueOnlyMode) {
+    // In animation-cue mode, build Stage 1/2 arousal naturally up to 92% without prematurely bursting before a pink cue.
+    current.pleasure = std::min(0.92f, current.pleasure + clampedDt * 0.08f * accumulationScale);
+   } else {
+    // Accumulate 0 -> 100% over ~12.5s of active interaction/contact.
+    current.pleasure = std::min(1.f, current.pleasure + clampedDt * 0.08f * accumulationScale);
+    if (current.pleasure >= 1.f) {
+     current.pleasure = 1.f;
+     current.burstLeft = 8.0f;
+    }
    }
   } else {
    current.idle += clampedDt;
@@ -755,10 +765,22 @@ inline BlendWeights StepExpression(
    }
   }
  } else {
-  current.pleasure = 0.f;
-  current.climax = 0.f;
-  current.idle = 0.f;
-  current.burstLeft = 0.f;
+  if (forceClimaxNow) {
+   current.pleasure = 1.f;
+   current.burstLeft = 8.0f;
+   current.climax = 1.f;
+   current.idle = 0.f;
+  } else if (current.burstLeft > 0.f) {
+   current.burstLeft = std::max(0.f, current.burstLeft - clampedDt);
+   current.pleasure = current.burstLeft > 0.01f ? 1.f : 0.f;
+   current.climax = current.burstLeft > 0.01f ? 1.f : 0.f;
+   current.idle = 0.f;
+  } else {
+   current.pleasure = 0.f;
+   current.climax = 0.f;
+   current.idle = 0.f;
+   current.burstLeft = 0.f;
+  }
   if (settings.climaxPreset != 0) {
    const auto spec = resolveStageSpec(settings.climaxPreset, settings.presetStage, tTongueFwd, tTongueUp);
    tUp = std::max(tUp, spec.gazeUp);

@@ -228,10 +228,6 @@ void PumpGroupPairs(float dt){
    g.breastState.enabled=breast.enabled;
    g.breastState.automatic=true;
    g.breastState.automaticMain=false;
-   g.breastState.handTouchPartner=breast.handTouchPartner;
-   g.breastState.handTouchControlled=breast.handTouchControlled;
-   g.breastState.handPalmPosPct=breast.handPalmPosPct;
-   g.breastState.handOffsetCm=breast.handOffsetCm;
    if(breast.reset)g.breastState.reset=true;
    GroupScope scope(g);
    RemoveBreastLayer();RemoveAhegaoLayer();RemoveMouthLayer();
